@@ -773,6 +773,13 @@ impl<'a> Build<'a> {
     fn stabilize_scroll(&mut self, key: String, viewport: f32, max_offset: f32, children: &[(String, f32, f32)]) -> f32 {
         if !self.interaction.gesture_active(&key) {
             self.interaction.anchors.remove(&key);
+            // Rows that come or go above must not move the ones being read.
+            // At the top, the list stays at the top and shows what is new.
+            if let Some(offset) = self.interaction.scroll.get_mut(&key).filter(|offset| **offset > 0.0)
+                && let Some(seen) = self.interaction.last_visible.get(&key)
+            {
+                *offset += resting_shift(seen, children);
+            }
             let offset = self.interaction.clamp_offset(&key, max_offset);
             let visible = visible_items(children, offset, viewport);
             if visible.is_empty() {
@@ -861,6 +868,25 @@ fn visible_items(children: &[(String, f32, f32)], offset: f32, viewport: f32) ->
         .filter(|(_, child_start, child_end)| *child_end > offset && *child_start < end)
         .map(|(key, child_start, _)| (key.clone(), *child_start))
         .collect()
+}
+
+/// How far a list at rest follows its rows. The first visible row that kept
+/// its place among the others leads, so a row that moves away takes nothing
+/// with it and folding a group keeps its header still. Rows that shuffle, as
+/// in a live sort, do not agree on a distance and move nothing.
+fn resting_shift(seen: &[(String, f32)], children: &[(String, f32, f32)]) -> f32 {
+    let positions: HashMap<&str, f32> = children.iter().map(|(key, start, _)| (key.as_str(), *start)).collect();
+    let kept: Vec<(f32, f32)> = seen
+        .iter()
+        .filter_map(|(key, before)| positions.get(key.as_str()).map(|now| (*now, now - before)))
+        .collect();
+    let leader = kept.iter().enumerate().find(|(index, (now, _))| {
+        let later = &kept[index + 1..];
+        later.iter().filter(|(other, _)| other > now).count() * 2 >= later.len()
+    });
+    let Some((_, &(_, shift))) = leader else { return 0.0 };
+    let agree = kept.iter().filter(|(_, other)| (other - shift).abs() < 0.5).count();
+    if agree * 2 >= kept.len() { shift } else { 0.0 }
 }
 
 fn anchor_shift(anchor: &[(String, f32)], children: &[(String, f32, f32)]) -> Option<f32> {

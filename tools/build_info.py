@@ -5,6 +5,7 @@
 """Freeze the application version: uv run tools/build_info.py.
 
 The version comes from Git tags, unless GRAFFITTY_BUILD_VERSION names it.
+GRAFFITTY_BUILD_REVISION names the commit of a source copy without Git.
 """
 
 import argparse
@@ -18,6 +19,7 @@ from version_pioneer.api import get_version_dict_wo_exec
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPLICIT = "GRAFFITTY_BUILD_VERSION"
+REVISION = "GRAFFITTY_BUILD_REVISION"
 
 
 def main():
@@ -43,6 +45,12 @@ def main():
         if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", explicit):
             raise SystemExit(f"{EXPLICIT} must look like 1.2.3, not {explicit!r}")
         version["version"] = explicit
+    # Git knows better than the name when it is there.
+    revision = os.environ.get(REVISION)
+    if revision and not (root / ".git").exists():
+        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise SystemExit(f"{REVISION} must be a full commit id, not {revision!r}")
+        version["full_revisionid"] = revision
     target.parent.mkdir(parents=True, exist_ok=True)
     content = json.dumps(version, indent=2) + "\n"
     if not target.exists() or target.read_text(encoding="utf-8") != content:
@@ -51,7 +59,10 @@ def main():
         print("cargo:rustc-env=GRAFFITTY_VERSION=" + version["version"])
         if version.get("full_revisionid"):
             print("cargo:rustc-env=GRAFFITTY_GIT_REVISION=" + version["full_revisionid"])
+        else:
+            print(f"cargo:warning=No Git revision: Help > Info will say unknown. Set {REVISION}.")
         print("cargo:rerun-if-env-changed=" + EXPLICIT)
+        print("cargo:rerun-if-env-changed=" + REVISION)
         print("cargo:rerun-if-changed=" + str(Path(__file__).resolve()))
         print("cargo:rerun-if-changed=" + str(target))
         if (root / ".git").exists():

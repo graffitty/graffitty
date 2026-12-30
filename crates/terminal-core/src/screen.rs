@@ -26,7 +26,14 @@ pub const INPUT_MODES: [u16; 13] = [
     1, 9, 66, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1015, 1016, 2004,
 ];
 fn hex(c: RgbColor) -> String {
-    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut color = String::with_capacity(7);
+    color.push('#');
+    for channel in [c.r, c.g, c.b] {
+        color.push(DIGITS[usize::from(channel >> 4)] as char);
+        color.push(DIGITS[usize::from(channel & 15)] as char);
+    }
+    color
 }
 pub fn snapshot(
     vt: &Terminal<'_, '_>,
@@ -56,6 +63,77 @@ pub fn snapshot_from_view(
     rows: u16,
     exited: bool,
 ) -> Result<(Frame, Decorations), Box<dyn std::error::Error>> {
+    snapshot_rows(vt, view, columns, rows, exited, None).map(|(frame, decorations, _)| (frame, decorations))
+}
+
+/// Undecorated cells from a single live viewport. The caller owns the render
+/// state and must clear both together when replacing the terminal or viewport.
+#[derive(Default)]
+pub struct SnapshotRows {
+    lines: Vec<Vec<Cell>>,
+    decorations: Decorations,
+    colors: Option<(RgbColor, RgbColor, [RgbColor; 256])>,
+}
+
+impl SnapshotRows {
+    /// A returned frame can acquire highlights, labels and held-pane owners.
+    /// Reuse only rows whose complete contents still match the base.
+    pub fn snapshot(
+        &mut self,
+        vt: &Terminal<'_, '_>,
+        view: &libghostty_vt::render::Snapshot<'_, '_>,
+        columns: u16,
+        rows: u16,
+        exited: bool,
+        donor: Option<Frame>,
+    ) -> Result<(Frame, Decorations), Box<dyn std::error::Error>> {
+        if view.dirty()? == libghostty_vt::render::Dirty::Full {
+            // Continuous scrolling should never clone a whole frame.
+            *self = Self::default();
+            return snapshot_from_view(vt, view, columns, rows, exited);
+        }
+        let (frame, decorations, built) =
+            snapshot_rows(vt, view, columns, rows, exited, Some(self))?;
+        Ok(self.publish(frame, decorations, built, donor))
+    }
+
+    fn publish(
+        &mut self,
+        mut frame: Frame,
+        decorations: Decorations,
+        built: usize,
+        donor: Option<Frame>,
+    ) -> (Frame, Decorations) {
+        // A page rewrite should pay for one full build. Hand it out directly
+        // when keeping a base would also copy most of the rows.
+        if built * 2 > frame.lines.len() {
+            let matches = donor.as_ref().map_or(0, |old| {
+                frame.lines.iter().zip(&old.lines).filter(|(a, b)| a == b).count()
+            });
+            if matches * 2 < frame.lines.len() {
+                *self = Self::default();
+                return (frame, decorations);
+            }
+        }
+        self.lines = std::mem::take(&mut frame.lines);
+        self.decorations = decorations;
+        let mut spare = donor.into_iter().flat_map(|frame| frame.lines);
+        frame.lines = self.lines.iter().map(|line| match spare.next() {
+            Some(old) if old == *line => old,
+            _ => line.clone(),
+        }).collect();
+        (frame, self.decorations.clone())
+    }
+}
+
+fn snapshot_rows(
+    vt: &Terminal<'_, '_>,
+    view: &libghostty_vt::render::Snapshot<'_, '_>,
+    columns: u16,
+    rows: u16,
+    exited: bool,
+    cache: Option<&mut SnapshotRows>,
+) -> Result<(Frame, Decorations, usize), Box<dyn std::error::Error>> {
     let mut row_iter = RowIterator::new()?;
     let mut cell_iter = CellIterator::new()?;
     let colors = view.colors()?;
@@ -94,8 +172,28 @@ pub fn snapshot_from_view(
     }
     let mut decorations = Decorations::new();
     let mut ri = row_iter.update(view)?;
-    let mut row_idx: u16 = 0;
-    while let Some(row) = ri.next() {
+    let mut built = 0;
+    let mut incremental = false;
+    if let Some(cache) = cache {
+        let key = palette.as_ref().map(|p| (colors.foreground, colors.background, p.0));
+        if key.is_some() && key == cache.colors && cache.lines.len() == usize::from(rows) {
+            frame.lines = std::mem::take(&mut cache.lines);
+            decorations = std::mem::take(&mut cache.decorations);
+            incremental = true;
+        }
+        cache.colors = key;
+    }
+    loop {
+        let (row_idx, row) = if incremental {
+            let Some(pair) = ri.next_dirty() else { break };
+            pair
+        } else {
+            let Some(row) = ri.next() else { break };
+            (frame.lines.len() as u16, row)
+        };
+        if incremental && !decorations.is_empty() {
+            decorations.retain(|&(y, _), _| y != row_idx);
+        }
         let mut ci = cell_iter.update(row)?;
         let mut line = vec![];
         let mut column = 0;
@@ -143,15 +241,22 @@ pub fn snapshot_from_view(
                     },
                 );
             }
-            if !text.is_empty() || hex(bg) != frame.background || style.underline != Underline::None || style.overline || style.strikethrough {
+            if !text.is_empty() || bg != colors.background || style.underline != Underline::None || style.overline || style.strikethrough {
                 line.push(Cell(column, width, text, hex(fg), hex(bg), bits));
             }
             column += 1;
         }
-        frame.lines.push(line);
-        row_idx += 1;
+        if incremental {
+            let Some(slot) = frame.lines.get_mut(usize::from(row_idx)) else {
+                return snapshot_rows(vt, view, columns, rows, exited, None);
+            };
+            *slot = line;
+        } else {
+            frame.lines.push(line);
+        }
+        built += 1;
     }
-    Ok((frame, decorations))
+    Ok((frame, decorations, built))
 }
 fn sgr(color: &str, foreground: bool) -> String {
     let rgb = color.strip_prefix('#').filter(|digits| digits.len() == 6)
@@ -248,6 +353,50 @@ pub fn presentation(frame: &Frame, old: Option<&Frame>) -> (bool, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_rewrite_hands_out_the_built_rows_without_cloning() {
+        let mut vt = crate::new_vt(12, 4, 100).unwrap();
+        vt.vt_write(b"old\r\nold\r\nold\r\nold");
+        let donor = snapshot(&vt, 12, 4, false).unwrap();
+        vt.vt_write(b"\x1b[Hnew\r\nnew\r\nnew\r\nnew");
+        let (page, decorations) = snapshot_with_decorations(&vt, 12, 4, false).unwrap();
+        let text = page.lines[0][0].2.as_ptr();
+        let mut cache = SnapshotRows::default();
+        let (shown, _) = cache.publish(page, decorations, 4, Some(donor));
+        assert_eq!(shown.lines[0][0].2.as_ptr(), text);
+        assert!(cache.lines.is_empty());
+
+        let mut state = RenderState::new().unwrap();
+        state.update(&vt).unwrap().clean().unwrap();
+        vt.vt_write(b"\x1b[HX");
+        let view = state.update(&vt).unwrap();
+        let (next, _) = cache.snapshot(&vt, &view, 12, 4, false, Some(shown)).unwrap();
+        assert!(next == snapshot(&vt, 12, 4, false).unwrap());
+        assert_eq!(next.lines[0][0].2, "X");
+    }
+
+    #[test]
+    fn snapshot_preserves_resolved_colors_and_skips_default_blanks() {
+        let mut vt = crate::new_vt(12, 2, 100).unwrap();
+        vt.vt_write(b"\x1b]10;#abcdef\x07\x1b]11;#123456\x07");
+        vt.vt_write(b"A\x1b[7mB\x1b[0;38;5;196mC\x1b[38;2;1;15;128mD");
+        // Concealed text leaves an empty cell. Only a distinct background survives.
+        vt.vt_write(b"\x1b[8;48;2;18;52;86mE\x1b[48;2;18;52;87mF");
+        let frame = snapshot(&vt, 12, 2, false).unwrap();
+        let cells: Vec<_> = frame.lines[0].iter()
+            .map(|c| (c.0, c.2.as_str(), c.3.as_str(), c.4.as_str()))
+            .collect();
+        assert_eq!(cells, [
+            (0, "A", "#abcdef", "#123456"),
+            (1, "B", "#123456", "#abcdef"),
+            (2, "C", "#ff0000", "#123456"),
+            (3, "D", "#010f80", "#123456"),
+            (5, "", "#010f80", "#123457"),
+        ]);
+        assert!(frame.lines[1].is_empty());
+    }
+
     #[test]
     fn sgr_uses_black_for_invalid_frame_colors() {
         for color in ["", "색상", "#gggggg"] {

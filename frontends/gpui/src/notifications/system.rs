@@ -441,7 +441,7 @@ impl System {
         let mut failed = |error: String| StartError::Failed(error, self.restarts.failed(now));
         let binary = crate::cli_binary().map_err(|err| failed(err.to_string()))?;
         let program = program_name(&binary.display().to_string()).to_owned();
-        let mut child = std::process::Command::new(&binary)
+        let mut child = graffitty_platform::spawn::quiet_command(&binary)
             .arg("--desktop-notification")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

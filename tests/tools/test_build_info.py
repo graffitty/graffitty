@@ -114,6 +114,11 @@ class VersionTests(unittest.TestCase):
             bare.mkdir()
             subprocess.run([sys.executable, str(SCRIPT), "--root", str(bare)], check=True, env=env, capture_output=True)
             self.assertEqual(json.loads((bare / "build/build-info.json").read_text())["version"], "0.0.1")
+            named = dict(env, GRAFFITTY_BUILD_REVISION="a" * 40)
+            for place, expected in ((bare, "a" * 40), (root, git("rev-parse", "HEAD"))):
+                cargo = subprocess.check_output(
+                    [sys.executable, str(SCRIPT), "--root", str(place), "--cargo"], text=True, env=named)
+                self.assertIn(f"cargo:rustc-env=GRAFFITTY_GIT_REVISION={expected}\n", cargo)
             rejected = subprocess.run(
                 [sys.executable, str(SCRIPT), "--root", str(root)], env=dict(env, GRAFFITTY_BUILD_VERSION="v0.0.1"),
                 capture_output=True, text=True,

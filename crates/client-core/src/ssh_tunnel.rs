@@ -76,6 +76,8 @@ impl SshTunnel {
     pub fn start(cli: &Path, profile: &SavedConnection) -> std::io::Result<Self> {
         let mut command = Command::new(cli);
         command.args(arguments(profile)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
         let mut child = command.spawn()?;
         let (send, lines) = mpsc::channel();
         let stdout = child.stdout.take().expect("piped stdout");

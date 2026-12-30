@@ -3,6 +3,9 @@ use crate::elastic::Elastic;
 use super::*;
 pub(crate) mod diagram;
 mod stroke;
+
+#[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) use stroke::sweep_targets;
 // Compact bundle ribbons on the GPU: retained geometry and the wgpu pass,
 // painted by `diagram::ribbon_layer`. Other renderers paint them on the CPU,
 // and draw no mesh.

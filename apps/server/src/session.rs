@@ -56,6 +56,8 @@ pub struct Session {
     local_surfaces: std::collections::BTreeMap<graffitty_protocol::terminal_scene::AssetKey, graffitty_chromium_video::surface::Surface>,
     scene_graphics: Option<graffitty_protocol::terminal_scene::Graphics>,
     scene_checkpoint: Option<Arc<Vec<u8>>>,
+    pub(crate) scene_capture_time: std::time::Duration,
+    pub(crate) last_published: std::time::Instant,
     observer: crate::terminal_protocol::Observer,
     pub notifications: VecDeque<(u64, serde_json::Value)>,
     pub notification_sequence: u64,
@@ -666,19 +668,19 @@ impl Session {
             cmd.set_job(boundary.handle());
             Some(boundary)
         };
-        // Linux accounting needs the shell in its own cgroup before user code
-        // runs. Without a delegated parent the terminal still starts; its
-        // monitor reports unavailable.
+        // Linux counts exactly when the shell is in a cgroup of its own before
+        // user code runs. Without a delegated parent, the monitor adds up the
+        // terminal's processes instead.
         #[cfg(target_os = "linux")]
+        // As part of a systemd service, the group would end with it.
         let prepared = if holders.as_ref().is_some_and(|holders| holders.service().is_some()) {
-            // The group would be part of the service and end with it.
-            Err("the server runs as a systemd service".into())
+            None
         } else {
-            terminal_resource_monitor::linux::Boundary::prepare()
+            terminal_resource_monitor::linux::Boundary::prepare().ok()
         };
         #[cfg(target_os = "linux")]
         let resource_boundary = match prepared {
-            Ok(boundary) => {
+            Some(boundary) => {
                 let original = cmd.get_argv().clone();
                 // The bootstrap shell joins before exec of the user shell.
                 // Positional arguments prevent path/command injection; no PGID changes.
@@ -694,10 +696,7 @@ impl Session {
                 argv.extend(original);
                 Some(boundary)
             }
-            Err(error) => {
-                eprintln!("Terminal {id} resource monitoring unavailable: {error}");
-                None
-            }
+            None => None,
         };
         let home_directory = cmd.get_env("HOME").or_else(|| cmd.get_env("USERPROFILE"))
             .map(std::path::PathBuf::from).filter(|path| path.is_absolute());
@@ -730,7 +729,7 @@ impl Session {
                 #[cfg(target_os = "linux")]
                 if let Some(boundary) = &resource_boundary {
                     if let Err(error) = boundary.join(held.pid) {
-                        eprintln!("Terminal {id} resource monitoring unavailable: {error}");
+                        eprintln!("Terminal {id} has no cgroup of its own: {error}");
                     }
                 }
                 #[cfg(windows)]
@@ -750,7 +749,7 @@ impl Session {
                 #[cfg(target_os = "linux")]
                 if let (Some(boundary), Some(pid)) = (&resource_boundary, child.process_id()) {
                     if let Err(error) = boundary.join(pid) {
-                        eprintln!("Terminal {id} resource monitoring unavailable: {error}");
+                        eprintln!("Terminal {id} has no cgroup of its own: {error}");
                     }
                 }
                 #[cfg(windows)]
@@ -906,6 +905,8 @@ impl Session {
             local_surfaces: Default::default(),
             scene_graphics: None,
             scene_checkpoint: None,
+            scene_capture_time: std::time::Duration::ZERO,
+            last_published: std::time::Instant::now(),
             observer: Default::default(),
             notifications: VecDeque::new(),
             notification_sequence: 0,
@@ -1185,6 +1186,10 @@ impl Session {
         Ok(())
     }
     pub fn scene_ready(&self) -> bool { self.projection.at_boundary() }
+    /// Estimate a text checkpoint at one byte per retained cell.
+    pub(crate) fn scene_cells(&self) -> usize {
+        self.vt.total_rows().unwrap_or(usize::from(self.rows)).saturating_mul(usize::from(self.columns))
+    }
     pub fn publication_deadline(&self) -> Option<std::time::Instant> {
         self.output_burst.as_ref().map(|b| b.deadline.min(b.quiet))
     }
@@ -1198,19 +1203,18 @@ impl Session {
         let resizing = self.resized_at.is_some_and(|at| now.saturating_duration_since(at) < RESIZE_ACTIVITY);
         let mut repaint = false;
         let mut synchronized = self.sync.is_some();
-        // Fairness: noisy terminals cannot starve other workspaces or input.
-        let mut drained = false;
-        for _ in 0..64 {
-            let Ok(bytes) = self.output.try_recv() else {
-                drained = true;
-                break;
-            };
+        // Drain promptly: one full pane channel can block the shared holder
+        // reader. Yield to input and sibling panes after a bounded burst.
+        let drained = loop {
+            let Ok(bytes) = self.output.try_recv() else { break true };
             received += bytes.len();
-            // A small screen update can span multiple PTY reads. Treat all
-            // escape sequences alike, independent of shell or prompt layout.
             repaint |= resizing && bytes.contains(&0x1b);
             synchronized |= self.feed(&bytes);
-        }
+            if received >= 512 * 1024 {
+                crate::wake::notify();
+                break false;
+            }
+        };
         // Only publication waits. The VT processes input and replies immediately.
         if synchronized || self.exited || received >= 64 * 1024 {
             self.output_burst = None;
@@ -1231,7 +1235,7 @@ impl Session {
             }
         }
         let ended = match &mut self.pty {
-            Pty::Local { child, .. } => child.try_wait().ok().flatten().is_some(),
+            Pty::Local { child, .. } => drained && child.try_wait().ok().flatten().is_some(),
             // The holder reports an exit after forwarding the last output.
             Pty::Held(held) => {
                 // Windows consoles have no foreground process group.
@@ -1367,6 +1371,7 @@ impl Session {
     }
     /// Makes `presentation` the next revision.
     fn publish(&mut self, presentation: Vec<u8>) {
+        self.last_published = std::time::Instant::now();
         self.presentation_bytes += presentation.len();
         self.presentation_chunks.push_back((self.revision + 1, presentation));
         while self.presentation_bytes > 2 * 1024 * 1024 || self.presentation_chunks.len() > 4096 {
@@ -1609,7 +1614,9 @@ impl Session {
     }
     pub fn scene_checkpoint(&mut self) -> Result<Arc<Vec<u8>>, Error> {
         if self.scene_checkpoint.is_none() {
+            let start = std::time::Instant::now();
             self.scene_checkpoint = Some(Arc::new(crate::checkpoint::capture_frontend(&mut self.vt)?));
+            self.scene_capture_time = start.elapsed();
         }
         Ok(self.scene_checkpoint.as_ref().unwrap().clone())
     }
@@ -2215,6 +2222,33 @@ mod tests {
         assert!(session.program_status.status.is_none());
         assert_eq!(session.program_status.turn, 1);
         assert!(!session.reset_program_status_at_shell(&serde_json::json!({"id": "sh", "pid": pid})));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_exit_waits_for_the_last_queued_read() {
+        let options = crate::spawn::SpawnOptions {
+            shell: Some("/bin/sh".into()),
+            args: vec!["-c".into(), "exit 0".into()],
+            login: Some(false),
+            ..Default::default()
+        }.prepare("/bin/sh", None).unwrap();
+        let mut session = Session::new(1, 1, "drain-exit", "/bin/sh", "private", "capability",
+            "graffitty", None, Some(&options)).unwrap();
+        let output = session.scripted_output();
+        for _ in 0..21 {
+            output.send(vec![b'x'; 25 * 1024]).unwrap();
+        }
+        output.send(b"\r\nfinal line".to_vec()).unwrap();
+        let Pty::Local { child, .. } = &mut session.pty else { panic!("Expected local PTY") };
+        child.wait().unwrap();
+        session.poll();
+        assert!(!session.exited);
+        assert!(!session.text(false).unwrap().contains("final line"));
+        session.poll();
+        assert!(session.exited);
+        assert!(session.text(false).unwrap().contains("final line"));
+        assert_eq!(session.presentation_bytes, 525 * 1024 + b"\r\nfinal line".len());
     }
 
     #[cfg(unix)]

@@ -102,7 +102,9 @@ impl Graph {
             }
             let id =
                 crate::pane_id::parse(string(&edge, "from")).ok_or("Invalid saved connection")?;
-            staged.dispatch(id, "graph.connect", &edge)?;
+            // The staging graph has no workers or queues. Revoke once on
+            // the live graph after all connections pass normal validation.
+            staged.dispatch_inner(id, "graph.connect", &edge, true)?;
         }
         let limit = saved
             .get("run_messages")

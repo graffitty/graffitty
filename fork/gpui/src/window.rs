@@ -1285,6 +1285,7 @@ pub struct Window {
     is_resizable: bool,
     is_minimizable: bool,
     sprite_atlas: Arc<dyn PlatformAtlas>,
+    atlas_trims: u64,
     text_system: Rc<WindowTextSystem>,
     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
     rem_size: Pixels,
@@ -2016,26 +2017,38 @@ impl Window {
                 let force_render =
                     mem::take(&mut deferred_force_render) || request_frame_options.force_render;
 
-                let power_state = handle
-                    .update(&mut cx, |_, _, cx| (cx.thermal_state(), cx.power_mode()))
+                let high_rate_input = input_rate_tracker.borrow().is_high_rate();
+                let (thermal_state, power_mode, sustain_presentation) = handle
+                    .update(&mut cx, |_, window, cx| {
+                        // Graffitty: sustain faster displays after input bursts.
+                        // A window can change displays during the sustain period.
+                        let sustain = high_rate_input
+                            && (!cfg!(target_os = "macos")
+                                || window
+                                    .refresh_interval(cx)
+                                    .is_none_or(|interval| interval < Duration::from_millis(16)));
+                        (cx.thermal_state(), cx.power_mode(), sustain)
+                    })
                     .with_context(|| {
                         format!(
                             "reading power state for frame request for window {:?}",
                             handle.window_id()
                         )
                     })
-                    .log_err();
+                    .log_err()
+                    .unwrap_or((
+                        ThermalState::Nominal,
+                        crate::PowerMode::Unknown,
+                        high_rate_input,
+                    ));
 
-                // Keep presenting briefly after high-rate input to prevent display
-                // underclocking, but subject to the same power limits as redraws.
-                let high_rate_input = input_rate_tracker.borrow_mut().is_high_rate();
                 let has_next_frame_callbacks = !next_frame_callbacks.borrow().is_empty();
                 let has_frame_demand = invalidator.is_dirty()
                     || force_render
                     || has_next_frame_callbacks
                     || request_frame_options.require_presentation
                     || needs_present.get()
-                    || high_rate_input;
+                    || sustain_presentation;
 
                 let should_throttle = !request_frame_options.require_presentation
                     || request_frame_options.presentation_can_wait;
@@ -2044,8 +2057,6 @@ impl Window {
                 let app_active = cx.update(|cx| cx.active_window().is_some());
                 let inactive_without_high_rate_input =
                     should_throttle && !active.get() && !app_active && !high_rate_input;
-                let (thermal_state, power_mode) =
-                    power_state.unwrap_or((ThermalState::Nominal, crate::PowerMode::Unknown));
                 let active_frame_interval = frame_interval.get();
                 let inactive_frame_interval = inactive_frame_interval.get();
                 let min_frame_interval = minimum_frame_interval(
@@ -2123,7 +2134,7 @@ impl Window {
                 let should_draw = invalidator.is_dirty() || force_render;
                 let needs_present = request_frame_options.require_presentation
                     || needs_present.get()
-                    || high_rate_input;
+                    || sustain_presentation;
                 if should_draw {
                     measure("frame duration", || {
                         handle
@@ -2456,6 +2467,7 @@ impl Window {
             display_observers: SingleSubscriberSet::new(),
             is_resizable,
             is_minimizable,
+            atlas_trims: sprite_atlas.trim(),
             sprite_atlas,
             text_system,
             text_rendering_mode: cx.text_rendering_mode.clone(),
@@ -4003,6 +4015,11 @@ impl Window {
         let arena_scope = ElementArenaScope::enter(&cx.element_arena);
 
         if self.platform_window.prepare_frame() {
+            self.refresh();
+        }
+        // Cached views would replay glyphs that a trim dropped.
+        let trims = self.sprite_atlas.trim();
+        if std::mem::replace(&mut self.atlas_trims, trims) != trims {
             self.refresh();
         }
         self.invalidate_entities();
@@ -9821,6 +9838,48 @@ mod tests {
                 })
                 .expect("inspect presented frame");
             assert_eq!(callback_ran.get(), schedule_callback);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn high_rate_input_respects_display_interval_and_pending_work(cx: &mut TestAppContext) {
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let window = cx.add_window(|_, _| EmptyView);
+        let platform = cx.test_window(window.into());
+        platform.simulate_frame_request(RequestFrameOptions::default());
+        let pending = window
+            .update(cx, |_, window, cx| {
+                assert_eq!(window.refresh_interval(cx), Some(Duration::from_secs(1) / 60));
+                assert!(!window.invalidator.is_dirty());
+                for _ in 0..6 {
+                    window.input_rate_tracker.borrow_mut().record_input();
+                }
+                assert!(window.input_rate_tracker.borrow().is_high_rate());
+                window.needs_present.clone()
+            })
+            .unwrap();
+
+        // TestWindow::draw schedules another frame on every present.
+        assert!(platform.simulate_scheduled_frame());
+        assert!(!platform.frame_scheduled(), "idle at 60 Hz");
+        pending.set(true);
+        platform.simulate_frame_request(RequestFrameOptions::default());
+        assert!(!pending.get());
+        assert!(platform.simulate_scheduled_frame());
+        assert!(!platform.frame_scheduled());
+        platform.simulate_frame_request(RequestFrameOptions {
+            require_presentation: true,
+            ..Default::default()
+        });
+        assert!(platform.simulate_scheduled_frame());
+        assert!(!platform.frame_scheduled());
+
+        for interval in [Some(Duration::from_secs(1) / 120), None] {
+            cx.simulate_display_refresh_interval_change(crate::DisplayId(1), interval);
+            platform.simulate_frame_request(RequestFrameOptions::default());
+            assert!(platform.simulate_scheduled_frame());
+            assert!(platform.frame_scheduled(), "sustain on fast or unknown displays");
         }
     }
 

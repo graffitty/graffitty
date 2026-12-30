@@ -967,6 +967,11 @@ impl WgpuRenderer {
         ])?;
 
         let opaque_alpha_mode = pick_alpha_mode(&[
+            // Graffitty: DX12 keeps the alpha mode a swapchain was created with,
+            // so an opaque one never shows the desktop later. `window_clear`
+            // keeps opaque windows opaque.
+            #[cfg(windows)]
+            wgpu::CompositeAlphaMode::PreMultiplied,
             wgpu::CompositeAlphaMode::Opaque,
             wgpu::CompositeAlphaMode::Inherit,
         ])?;
@@ -2224,6 +2229,12 @@ impl WgpuRenderer {
             .create_view(&wgpu::TextureViewDescriptor::default());
         let premultiplied_alpha =
             self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
+        // Every Windows swapchain keeps its alpha, see `opaque_alpha_mode`.
+        let window_clear = if cfg!(windows) && !self.transparent {
+            wgpu::Color::BLACK
+        } else {
+            wgpu::Color::TRANSPARENT
+        };
         let linear_view = (linear_scene && self.surface_linear == Some(true))
             .then(|| core.linear_format)
             .flatten()
@@ -2242,7 +2253,7 @@ impl WgpuRenderer {
                 sampled: core.linear_sampled,
             });
         let rendered = if offscreen {
-            core.render_offscreen(scene, &frame_view, copies, size, premultiplied_alpha, wgpu::Color::TRANSPARENT)
+            core.render_offscreen(scene, &frame_view, copies, size, premultiplied_alpha, window_clear)
         } else {
             core.render_pass_with(
                 scene,
@@ -2252,7 +2263,7 @@ impl WgpuRenderer {
                 true,
                 size,
                 premultiplied_alpha,
-                wgpu::Color::TRANSPARENT,
+                window_clear,
                 false,
             )
         };

@@ -395,6 +395,11 @@ thread_local! {
     static CACHE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
+#[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) fn sweep_targets(now: std::time::Instant) -> bool {
+    crate::layer_pass_wgpu::sweep_state(&CACHE, |state| state.outputs.sweep(now))
+}
+
 /// Drops pooled outputs and blur pyramid scratch while keeping compiled
 /// pipelines and uniform buffers ready (low-memory trim).
 #[allow(dead_code)]

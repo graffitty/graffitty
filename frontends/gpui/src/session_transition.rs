@@ -5823,6 +5823,9 @@ mod wgpu_render;
 #[path = "layer_blur_wgpu.rs"]
 mod layer_blur;
 
+#[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) use layer_blur::sweep_targets;
+
 #[cfg(not(native_metal))]
 pub(crate) fn clear_wgpu_cache() {
     layer_blur::clear_cache();

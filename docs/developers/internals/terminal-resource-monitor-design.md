@@ -6,7 +6,7 @@ Use native workload accounting rather than treating a terminal's shell PID as th
 
 | Platform | Boundary | Memory meaning |
 | --- | --- | --- |
-| Linux | Private cgroup v2 | Cgroup charge |
+| Linux | Process tree, or a private cgroup v2 | PSS, or the cgroup charge |
 | Windows | Job Object | Committed bytes |
 | macOS | Sticky PID/start-time identities | Physical footprint |
 

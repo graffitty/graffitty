@@ -53,6 +53,7 @@ static void pollPlaywrightPipe() {
             playwrightSource = nil;
         }
         if (n <= 0) break;
+        noteActivity(0.06);
         playwrightInput.append(buffer, n);
     }
     size_t offset = 0, end;

@@ -7,6 +7,9 @@
 //! `S` is the largest requested target: under pixel pressure only the
 //! requested size's in-flight floor (`min_outputs` outputs + 1 temp) survives.
 use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+pub(crate) const IDLE: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Policy {
@@ -86,6 +89,7 @@ struct Entry<T, V> {
     texture: Rc<T>,
     view: V,
     last_used: u64,
+    acquired: Instant,
 }
 
 impl<T, V> Entry<T, V> {
@@ -149,6 +153,32 @@ impl<K: PartialEq + Clone, T, V> TargetPool<K, T, V> {
         size: [u32; 2],
         alloc: impl FnOnce([u32; 2]) -> (T, V),
     ) -> (&Rc<T>, &V) {
+        self.acquire_at(kind, key, size, Instant::now(), alloc)
+    }
+
+    /// Keep scene and snapshot references intact. Return whether a free
+    /// texture still needs a later check if painting stops.
+    pub(crate) fn sweep(&mut self, now: Instant) -> bool {
+        let mut pending = false;
+        self.entries.retain(|entry| {
+            if Rc::strong_count(&entry.texture) != 1 {
+                return true;
+            }
+            let recent = now.saturating_duration_since(entry.acquired) < IDLE;
+            pending |= recent;
+            recent
+        });
+        pending
+    }
+
+    fn acquire_at(
+        &mut self,
+        kind: Kind,
+        key: &K,
+        size: [u32; 2],
+        now: Instant,
+        alloc: impl FnOnce([u32; 2]) -> (T, V),
+    ) -> (&Rc<T>, &V) {
         let size = size.map(|v| v.max(1));
         if self.key.as_ref() != Some(key) {
             self.entries.clear();
@@ -164,10 +194,16 @@ impl<K: PartialEq + Clone, T, V> TargetPool<K, T, V> {
             .max_by_key(|e| e.last_used);
         if let Some(entry) = idle {
             entry.last_used = tick;
+            entry.acquired = now;
         } else {
             let (texture, view) = alloc(size);
-            self.entries.push(Entry { kind, size, texture: Rc::new(texture), view, last_used: tick });
+            self.entries.push(Entry { kind, size, texture: Rc::new(texture), view, last_used: tick, acquired: now });
             self.trim(kind, size);
+        }
+
+        // Refresh the chosen slot before expiring stale peers.
+        if cfg!(any(test, all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))) {
+            self.sweep(now);
         }
 
         // `tick` is unique to the entry acquired by this call.
@@ -291,6 +327,55 @@ mod tests {
     }
 
     const K1: Key = Key { device: 1, format: 1 };
+
+    #[test]
+    fn busy_frames_release_the_transition_peak() {
+        let mut pool = TargetPool::new(Policy::DESKTOP);
+        let start = Instant::now();
+        let mut allocations = 0;
+        let mut draw = |pool: &mut TargetPool<Key, usize, ()>, now| {
+            let (texture, _) = pool.acquire_at(Kind::Output, &K1, [3840, 2160], now, |_| {
+                allocations += 1;
+                (allocations, ())
+            });
+            texture.clone()
+        };
+        let peak: Vec<_> = (0..8).map(|_| draw(&mut pool, start)).collect();
+        assert_eq!(pool.output_len(), 8);
+        drop(peak);
+        let mut previous = draw(&mut pool, start);
+        for frame in 1..=1_876 {
+            let next = draw(&mut pool, start + Duration::from_millis(frame * 16));
+            assert_ne!(next, previous);
+            previous = next;
+            if frame == 407 {
+                assert_eq!(pool.output_len(), 8, "keep the peak through a short pause");
+            }
+        }
+        assert_eq!(pool.output_len(), 2);
+        assert_eq!(allocations, 8);
+    }
+
+    #[test]
+    fn idle_sweep_respects_the_deadline_and_held_layers() {
+        let mut pool = TargetPool::new(Policy::DESKTOP);
+        let start = Instant::now();
+        let size = [1920, 1080];
+        let held = pool.acquire_at(Kind::Output, &K1, size, start, |_| (1, ())).0.clone();
+        pool.acquire_at(Kind::Temp, &K1, size, start, |_| (2, ()));
+        assert!(pool.sweep(start + IDLE - Duration::from_millis(1)));
+        assert_eq!(pool.temp_len(), 1);
+        assert!(!pool.sweep(start + IDLE));
+        assert_eq!(pool.temp_len(), 0);
+        assert!(!pool.sweep(start + Duration::from_secs(86400)));
+        assert_eq!(Rc::strong_count(&held), 2);
+        drop(held);
+        let later = start + Duration::from_secs(86401);
+        pool.acquire_at(Kind::Output, &K1, size, later, |_| panic!("reuse the free slot"));
+        assert_eq!(pool.output_len(), 1);
+        assert!(!pool.sweep(later + IDLE));
+        assert_eq!(pool.cached_pixels(), 0);
+    }
 
     #[test]
     fn single_size_reuses_without_regression_mobile_and_desktop() {

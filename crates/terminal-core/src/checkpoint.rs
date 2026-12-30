@@ -4,11 +4,25 @@ use libghostty_vt::{
     Terminal,
     fmt::{Extras, Format, Formatter},
     selection::Selection,
-    terminal::{Point, PointCoordinate},
+    terminal::{Point, PointCoordinate, ScrollViewport},
 };
 
 pub fn capture(vt: &Terminal<'_, '_>) -> Result<Vec<u8>, Error> {
-    capture_impl(vt, true)
+    capture_impl(Source::ReadOnly(vt), true)
+}
+
+enum Source<'v, 'a, 'cb> {
+    ReadOnly(&'v Terminal<'a, 'cb>),
+    Scrollable(&'v mut Terminal<'a, 'cb>),
+}
+
+impl<'a, 'cb> Source<'_, 'a, 'cb> {
+    fn terminal(&self) -> &Terminal<'a, 'cb> {
+        match self {
+            Self::ReadOnly(vt) => vt,
+            Self::Scrollable(vt) => vt,
+        }
+    }
 }
 
 /// Format physical rows, then restore soft wraps and cell hyperlinks.
@@ -18,8 +32,9 @@ pub fn capture(vt: &Terminal<'_, '_>) -> Result<Vec<u8>, Error> {
 ///
 /// Keeping row boundaries explicit lets us map every grapheme to its source
 /// cell without that drift.
-fn replay_body(vt: &Terminal<'_, '_>, body: &[u8]) -> Result<Vec<u8>, Error> {
+fn replay_body(source: &mut Source<'_, '_, '_>, body: &[u8]) -> Result<Vec<u8>, Error> {
     use libghostty_vt::screen::{CellWide, CellSemanticContent, RowSemanticPrompt};
+    let vt = source.terminal();
     let point = |x, y| vt.grid_ref(Point::Screen(PointCoordinate { x, y }));
     let clustering = vt.mode(CLUSTERING)?;
     let mut clusters = clustering;
@@ -54,7 +69,21 @@ fn replay_body(vt: &Terminal<'_, '_>, body: &[u8]) -> Result<Vec<u8>, Error> {
     if clusters {
         out.extend_from_slice(b"\x1b[?2027l");
     }
+    // Screen coordinates walk the history pages for every cell. Anchor
+    // one viewport at a time so repeated lookups start on the same page.
+    let height = u32::from(vt.rows()?);
+    let mut window = 0..0;
     while offset < body.len() {
+        if !window.contains(&y) && let Source::Scrollable(vt) = source {
+            vt.scroll_viewport(ScrollViewport::Row(y as usize));
+            let top = vt.scrollbar()?.offset as u32;
+            window = top..top + height;
+        }
+        let point = |x, y| source.terminal().grid_ref(if window.contains(&y) {
+            Point::Viewport(PointCoordinate { x, y: y - window.start })
+        } else {
+            Point::Screen(PointCoordinate { x, y })
+        });
         match body[offset] {
             b'\x1b' => {
                 // The formatter's body emits SGR escapes and, since Ghostty
@@ -339,7 +368,11 @@ pub fn capture_frontend(vt: &mut Terminal<'_, '_>) -> Result<Vec<u8>, Error> {
     restore_background?;
     restore_cursor?;
     let (palette, foreground, background, cursor) = observed?;
-    let bytes = capture_impl(vt, false)?;
+    let bytes = if vt.viewport_active()? && vt.total_rows()? > usize::from(vt.rows()?) {
+        capture_impl(Source::Scrollable(vt), false)?
+    } else {
+        capture_impl(Source::ReadOnly(vt), false)?
+    };
     // RIS preserves some OSC colors. Clear the previous application's overrides
     // explicitly before replaying this checkpoint's sparse override set.
     let mut out = b"\x1bc\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07".to_vec();
@@ -373,7 +406,8 @@ pub fn capture_frontend(vt: &mut Terminal<'_, '_>) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-fn capture_impl(vt: &Terminal<'_, '_>, palette: bool) -> Result<Vec<u8>, Error> {
+fn capture_impl(mut source: Source<'_, '_, '_>, palette: bool) -> Result<Vec<u8>, Error> {
+    let vt = source.terminal();
     let cols = vt.cols()?;
     let rows = vt.rows()?;
     let mut formatter = Formatter::new(vt)?;
@@ -387,7 +421,14 @@ fn capture_impl(vt: &Terminal<'_, '_>, palette: bool) -> Result<Vec<u8>, Error> 
     formatter.set_extras(extras)?;
     let bytes = formatter.format_alloc(None)?;
     let bytes: &[u8] = bytes.as_ref();
-    let replay_body = replay_body(vt, body)?;
+    drop(formatter);
+    let replay = replay_body(&mut source, body);
+    // Restore the live viewport before querying cursor state, including on error.
+    if let Source::Scrollable(vt) = &mut source {
+        vt.scroll_viewport(ScrollViewport::Bottom);
+    }
+    let replay_body = replay?;
+    let vt = source.terminal();
     // The serializer intentionally trims trailing blank rows. Restore those
     // before its state extras, or the history/live-screen boundary shifts.
     // This temporary parser measures serialized rows, not retention.
@@ -536,6 +577,28 @@ fn capture_impl(vt: &Terminal<'_, '_>, palette: bool) -> Result<Vec<u8>, Error> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewport_replay_matches_absolute_cells_and_preserves_scroll_position() {
+        let mut vt = crate::new_vt(20, 4, 1024 * 1024).unwrap();
+        for i in 0..60 {
+            vt.vt_write(format!("row {i}\x1b[31m long text and wide 漢e\u{301}\x1b[m\r\n").as_bytes());
+        }
+        vt.vt_write(b"\x1b]8;;https://example.org\x07a link across a wrap boundary\x1b]8;;\x07");
+        vt.vt_write(b"\r\n\x1b]133;A\x07$ \x1b]133;B\x07command that wraps over two rows\r\n\x1b]133;C\x07output\r\n\x1b]133;D;0\x07");
+        vt.vt_write(b"\x1b[?1049halternate screen with wrapped text");
+        let alternate = capture_impl(Source::ReadOnly(&vt), false).unwrap();
+        assert_eq!(capture_impl(Source::Scrollable(&mut vt), false).unwrap(), alternate);
+        vt.vt_write(b"\x1b[?1049l");
+        let expected = capture_impl(Source::ReadOnly(&vt), false).unwrap();
+        assert_eq!(capture_impl(Source::Scrollable(&mut vt), false).unwrap(), expected);
+        assert!(vt.viewport_active().unwrap());
+        let live = capture_frontend(&mut vt).unwrap();
+        vt.scroll_viewport(ScrollViewport::Row(5));
+        let top = vt.scrollbar().unwrap().offset;
+        assert_eq!(capture_frontend(&mut vt).unwrap(), live);
+        assert_eq!(vt.scrollbar().unwrap().offset, top);
+    }
 
     /// Every cell of the first row: its characters and width.
     fn cells(vt: &Terminal<'_, '_>) -> Vec<(String, bool)> {

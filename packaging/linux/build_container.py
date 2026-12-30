@@ -108,8 +108,8 @@ def main():
         print(f"Build cache: {cache}", flush=True)
         mounts = ["--mount", f"type=bind,source={cache},target=/cache"]
         extra += ["--cache", "/cache"]
-    # An explicitly named release version reaches the build inside.
-    named = ["--env", "GRAFFITTY_BUILD_VERSION"] if "GRAFFITTY_BUILD_VERSION" in os.environ else []
+    # An explicitly named release version and commit reach the build inside.
+    named = [part for name in ("GRAFFITTY_BUILD_VERSION", "GRAFFITTY_BUILD_REVISION") if name in os.environ for part in ("--env", name)]
     run("docker", "run", "--rm", "--platform", docker_platform, *named,
         "--mount", f"type=bind,source={source},target=/work", *mounts, image,
         "--jobs", args.jobs, *extra)

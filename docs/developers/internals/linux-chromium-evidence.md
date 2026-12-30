@@ -41,8 +41,8 @@ three, plus one unacknowledged offer. Resize uses independent allocations.
 
 ## Android and accounting follow-up
 
-The private cgroup boundary must be joined before exec. Missing delegated controllers
-makes monitoring unavailable, not browser launch impossible. Cleanup retries empty-group
+The private cgroup boundary must be joined before exec. Without delegated
+controllers, monitoring sums the browser's processes from `/proc` instead. Cleanup retries empty-group
 removal for one second without killing children.
 All three delegated Linux accounting tests passed. Both final navigation/crash cases
 passed with no cgroup leaks. The coordinate fixture later corrected video/CSS mapping;

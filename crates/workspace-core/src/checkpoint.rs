@@ -239,6 +239,10 @@ pub fn validate(v: &Value) -> Result<()> {
             .ok_or("invalid panes")?;
         let mut keys = HashSet::new();
         let mut filetree_owners = HashSet::new();
+        let mut trees = std::collections::HashMap::new();
+        let pane_ids: HashSet<_> = panes.iter().filter_map(|p| p["id"].as_i64()).collect();
+        let ordinary: HashSet<_> = panes.iter().filter(|p| p.get("filetree").is_none())
+            .filter_map(|p| p["id"].as_i64()).collect();
         for p in panes {
             let id = p["id"]
                 .as_i64()
@@ -257,16 +261,17 @@ pub fn validate(v: &Value) -> Result<()> {
             }
             if let Some(parent) = p.get("spawned_by").filter(|v| !v.is_null()) {
                 let parent = parent.as_i64().ok_or("invalid spawned_by")?;
-                if parent == id || !panes.iter().any(|p| p["id"] == parent) {
+                if parent == id || !pane_ids.contains(&parent) {
                     return Err("spawned_by must reference another pane in its window".into());
                 }
             }
             if let Some(tree) = p.get("filetree") {
                 let owner = tree["owner"].as_i64().ok_or("invalid filetree owner")?;
                 if owner == id || !filetree_owners.insert(owner)
-                    || !panes.iter().any(|p| p["id"] == owner && p.get("filetree").is_none()) {
+                    || !ordinary.contains(&owner) {
                     return Err("filetree must reference an ordinary owner pane in its window".into());
                 }
+                trees.insert(format!("t{id}"), format!("t{owner}"));
                 if tree["root"].as_str().is_none_or(|s| !std::path::Path::new(s).is_absolute() || s.contains('\0')) {
                     return Err("invalid filetree root".into());
                 }
@@ -395,9 +400,8 @@ pub fn validate(v: &Value) -> Result<()> {
             if !tab_keys.contains(tab["focused"].as_str().unwrap_or("")) {
                 return Err("invalid focused pane".into());
             }
-            for pane in panes.iter().filter(|p| p.get("filetree").is_some()) {
-                if tab_keys.contains(&format!("t{}", pane["id"]))
-                    && !tab_keys.contains(&format!("t{}", pane["filetree"]["owner"])) {
+            for key in &tab_keys {
+                if trees.get(key).is_some_and(|owner| !tab_keys.contains(owner)) {
                     return Err("filetree and owner must be in the same tab".into());
                 }
             }
@@ -413,7 +417,14 @@ pub fn validate(v: &Value) -> Result<()> {
     for window in windows {
         if let Some(saved) = window.get("graph") {
             let mut graph = crate::graph::Graph::default();
-            for id in &ids { graph.add(*id as u64, String::new()); }
+            // Only saved nodes can participate. Keep the document-wide ID check.
+            for node in saved["nodes"].as_array().into_iter().flatten() {
+                if let Some(id) = node["node"].as_str().and_then(crate::pane_id::parse)
+                    && ids.contains(&(id as i64))
+                {
+                    graph.add(id, String::new());
+                }
+            }
             graph.restore_checkpoint(saved, &mapping)?;
         }
     }

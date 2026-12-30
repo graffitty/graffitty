@@ -1089,6 +1089,13 @@ fn resets_scratch_on_mount(fresh: bool, scratch_first_responder: bool) -> bool {
     fresh && scratch_first_responder
 }
 
+/// Whether the native form field stays. The keyboard itself can push the field
+/// it belongs to out of view until the form scrolls. Removing the field then
+/// closes the keyboard, so it stays, hidden. `clipped`: no part is in view.
+fn keeps_form_field(clipped: bool, mounted: bool) -> bool {
+    !clipped || mounted
+}
+
 /// `form`: the mounted field's `blockEdits`, if a field is mounted.
 fn scratch_role(form: Option<bool>) -> ScratchRole {
     match form {
@@ -1112,28 +1119,10 @@ fn form_resume(keyboard_requested: bool) -> FormResume {
     if keyboard_requested { FormResume::Keyboard } else { FormResume::Hardware }
 }
 
-/// Follow-up after mounting a fresh native form field over a hidden
-/// terminal-only IME scratch responder (`inputView != nil`).
-#[derive(Debug, PartialEq, Eq)]
-enum PostMountImeAction {
-    None,
-    HardwareFocus,
-    ResignScratch,
-}
-
-fn post_mount_ime_action(
-    fresh: bool,
-    scratch_ime_only: bool,
-    keyboard_requested: bool,
-    can_hardware_focus: bool,
-) -> PostMountImeAction {
-    if !fresh || !scratch_ime_only || keyboard_requested {
-        PostMountImeAction::None
-    } else if can_hardware_focus {
-        PostMountImeAction::HardwareFocus
-    } else {
-        PostMountImeAction::ResignScratch
-    }
+/// Whether a new form field takes the keyboard from the terminal's hidden
+/// editor or the Metal view without raising the software keyboard.
+fn mounts_ime_only(fresh: bool, scratch_ime_only: bool, metal_first: bool, keyboard_requested: bool) -> bool {
+    fresh && (scratch_ime_only || metal_first) && !keyboard_requested
 }
 
 #[unsafe(no_mangle)]
@@ -2090,7 +2079,7 @@ impl IosWindow {
     fn resume_form_focus(&self) {
         match form_resume(self.keyboard_requested.get()) {
             FormResume::Keyboard => self.show_keyboard_for_kind(self.current_input_kind()),
-            FormResume::Hardware => self.focus_text_input_for_hardware_keyboard(),
+            FormResume::Hardware => { self.focus_form_ime_only(); }
         }
     }
 
@@ -2122,6 +2111,7 @@ impl IosWindow {
         let field = unsafe { gpui_form_current(self.view) };
         if !field.is_null() {
             unsafe {
+                let _: () = msg_send![field, gpuiSetImeOnly: Bool::NO];
                 let _: () = msg_send![field, performSelector: sel!(becomeFirstResponder), withObject: ptr::null::<AnyObject>(), afterDelay: 0.0_f64];
             }
             return;
@@ -2160,6 +2150,7 @@ impl IosWindow {
         let field = unsafe { gpui_form_current(self.view) };
         if !field.is_null() {
             unsafe {
+                let _: () = msg_send![field, gpuiSetImeOnly: Bool::NO];
                 let _: () = msg_send![field, performSelector: sel!(becomeFirstResponder), withObject: ptr::null::<AnyObject>(), afterDelay: 0.0_f64];
             }
             return;
@@ -2250,6 +2241,31 @@ impl IosWindow {
         )
     }
 
+    /// Give the shown form field the keyboard without raising the software
+    /// keyboard, as the terminal's hidden editor does. Its input method then
+    /// composes hardware keys; the Metal view would type raw jamo. Tapping the
+    /// field or asking for the keyboard still raises it.
+    fn focus_form_ime_only(&self) -> bool {
+        let field = unsafe { gpui_form_current(self.view) };
+        if field.is_null() { return false; }
+        if !self.is_presented() || !self.text_input_focused.get() { return true; }
+        unsafe {
+            self.cancel_responder_requests();
+            let _: () = msg_send![field, gpuiSetImeOnly: Bool::YES];
+            let first: Bool = msg_send![field, isFirstResponder];
+            if !first.as_bool() {
+                let _: () = msg_send![field, performSelector: sel!(becomeFirstResponder),
+                    withObject: ptr::null::<AnyObject>(), afterDelay: 0.0_f64];
+            }
+        }
+        true
+    }
+
+    /// A raw key reached the Metal view while a form field has GPUI's focus.
+    pub(super) fn take_typing_from_metal_view(&self) {
+        self.focus_form_ime_only();
+    }
+
     fn handle_keyboard_frame_change(&self, overlap: f32) -> bool {
         let auto_focused = self
             .hardware_auto_focused_at
@@ -2295,14 +2311,7 @@ impl IosWindow {
             let field = gpui_form_current(self.view);
             if !field.is_null() {
                 let is_first: Bool = msg_send![field, isFirstResponder];
-                if !is_first.as_bool() {
-                    self.hardware_auto_focused_at.set(Some(Instant::now()));
-                    let _: () = msg_send![field,
-                        performSelector: sel!(becomeFirstResponder),
-                        withObject: ptr::null::<AnyObject>(),
-                        afterDelay: 0.0_f64
-                    ];
-                }
+                if !is_first.as_bool() { self.focus_form_ime_only(); }
                 return;
             }
             if self.text_input_view.is_null() {
@@ -2336,10 +2345,11 @@ impl IosWindow {
             if root.is_null() { return; }
             let modal: *mut AnyObject = msg_send![root, presentedViewController];
             let first: Bool = msg_send![self.text_input_view, isFirstResponder];
+            let metal_first: Bool = msg_send![self.view, isFirstResponder];
             if crate::hardware_keys::should_recover_ime(
-                first.as_bool(), !gpui_form_current(self.view).is_null(), !modal.is_null(),
+                first.as_bool(), !gpui_form_current(self.view).is_null(), metal_first.as_bool(), !modal.is_null(),
             ) {
-                self.focus_text_input_for_hardware_keyboard();
+                if !self.focus_form_ime_only() { self.focus_text_input_for_hardware_keyboard(); }
             }
         }
     }
@@ -2404,6 +2414,7 @@ impl IosWindow {
         self.keyboard_requested.set(false);
         self.hardware_auto_focused_at.set(None);
         log::info!("GPUI iOS: Hiding keyboard");
+        if self.text_input_focused.get() && self.focus_form_ime_only() { return; }
         let keep_hardware_ime = crate::hardware_keys::should_keep_text_input_on_hide(
             self.text_input_focused.get(),
             self.has_input_handler(),
@@ -3163,7 +3174,17 @@ impl PlatformWindow for IosPlatformWindow {
 
     fn set_native_text_field(&mut self, field: Option<gpui::NativeTextField>) {
         unsafe {
-            let Some(field) = field.filter(|f| !f.bounds.is_empty()) else {
+            let mounted = gpui_form_current(self.view);
+            let same = |id: &str| {
+                !mounted.is_null() && {
+                    let known: *mut AnyObject = msg_send![mounted, accessibilityIdentifier];
+                    let same: Bool = msg_send![super::util::nsstring(id), isEqualToString: known];
+                    same.as_bool()
+                }
+            };
+            let clipped = field.as_ref().is_some_and(|f| f.bounds.is_empty());
+            let field = field.filter(|f| keeps_form_field(clipped, same(&f.id)));
+            let Some(field) = field else {
                 let had_field = !gpui_form_current(self.view).is_null();
                 if gpui_form_remove(self.view).as_bool() || (had_field && self.terminal_ime_only()) {
                     self.take_hardware_keys();
@@ -3179,12 +3200,8 @@ impl PlatformWindow for IosPlatformWindow {
                 gpui::TextInputKind::Number => 3,
                 _ => 0,
             };
-            let mounted = gpui_form_current(self.view);
-            let fresh = mounted.is_null() || {
-                let id: *mut AnyObject = msg_send![mounted, accessibilityIdentifier];
-                let same: Bool = msg_send![super::util::nsstring(&field.id), isEqualToString: id];
-                !same.as_bool()
-            };
+            let frame: ObjcCGRect = if clipped { msg_send![mounted, frame] } else { frame };
+            let fresh = !same(&field.id);
             let mut scratch_ime_only = false;
             if !self.text_input_view.is_null() {
                 let scratch_first: Bool = msg_send![self.text_input_view, isFirstResponder];
@@ -3194,33 +3211,16 @@ impl PlatformWindow for IosPlatformWindow {
                     let _: () = msg_send![self.text_input_view, gpuiResetComposition];
                 }
             }
+            let metal_first: Bool = msg_send![self.view, isFirstResponder];
             let resume = gpui_form_update(self.view, self.text_input_view, self.key().cast_const(), super::util::nsstring(&field.id),
                 frame, super::util::nsstring(&field.text), super::util::nsstring(&field.placeholder), field.selection.start, field.selection.end,
                 kind, Bool::new(field.masked), Bool::new(self.keyboard_requested.get() && self.is_presented()),
-                Bool::new(field.covered || field.pointer_covered), Bool::new(field.covered));
+                Bool::new(field.covered || field.pointer_covered || clipped), Bool::new(field.covered));
             if resume.as_bool() {
                 self.resume_form_focus();
             } else {
-                match post_mount_ime_action(
-                    fresh,
-                    scratch_ime_only,
-                    self.keyboard_requested.get(),
-                    self.can_auto_focus_for_hardware_keyboard(),
-                ) {
-                    PostMountImeAction::HardwareFocus => self.focus_text_input_for_hardware_keyboard(),
-                    PostMountImeAction::ResignScratch => {
-                        gpui_cancel_responder_requests(self.view);
-                        gpui_cancel_responder_requests(self.text_input_view);
-                        if !self.text_input_view.is_null() {
-                            let _: () = msg_send![self.text_input_view,
-                                performSelector: sel!(resignFirstResponder),
-                                withObject: ptr::null::<AnyObject>(),
-                                afterDelay: 0.0_f64
-                            ];
-                        }
-                        self.focus_metal_view();
-                    }
-                    PostMountImeAction::None => {}
+                if mounts_ime_only(fresh, scratch_ime_only, metal_first.as_bool(), self.keyboard_requested.get()) {
+                    self.focus_form_ime_only();
                 }
             }
         }
@@ -4071,26 +4071,30 @@ mod tests {
     }
 
     #[test]
+    fn a_mounted_form_field_stays_while_its_own_keyboard_hides_it() {
+        assert!(super::keeps_form_field(true, true), "removing it closes the keyboard");
+        assert!(!super::keeps_form_field(true, false), "nothing to show yet");
+        for mounted in [false, true] {
+            assert!(super::keeps_form_field(false, mounted));
+        }
+    }
+
+    #[test]
     fn terminal_ime_only_scratch_does_not_pop_soft_keyboard_for_new_form_field() {
-        use super::{PostMountImeAction, post_mount_ime_action, scratch_transfers_focus};
+        use super::{mounts_ime_only, scratch_transfers_focus};
         // Only an actual keyboard-owning scratch (inputView == nil) transfers focus directly.
         assert!(scratch_transfers_focus(true, false));
         assert!(!scratch_transfers_focus(true, true));
         assert!(!scratch_transfers_focus(false, false));
-        // Without a hardware keyboard or soft-keyboard request, resign hidden scratch instead of raising keyboard.
-        assert_eq!(
-            post_mount_ime_action(true, true, false, false),
-            PostMountImeAction::ResignScratch
-        );
-        // With a hardware keyboard connected, use the hardware auto-focus path (grace-stamped).
-        assert_eq!(
-            post_mount_ime_action(true, true, false, true),
-            PostMountImeAction::HardwareFocus
-        );
-        // Existing field updates or explicit keyboard requests leave focus handling to gpui_form_update.
-        assert_eq!(post_mount_ime_action(false, true, false, false), PostMountImeAction::None);
-        assert_eq!(post_mount_ime_action(true, false, false, true), PostMountImeAction::None);
-        assert_eq!(post_mount_ime_action(true, true, true, false), PostMountImeAction::None);
+        // A new field takes the keyboard from the terminal or the Metal view,
+        // where Korean would arrive as raw jamo.
+        assert!(mounts_ime_only(true, true, false, false));
+        assert!(mounts_ime_only(true, false, true, false));
+        // Field updates and keyboard requests leave focus to gpui_form_update.
+        assert!(!mounts_ime_only(false, true, true, false));
+        assert!(!mounts_ime_only(true, true, true, true));
+        // Another control keeps the keyboard.
+        assert!(!mounts_ime_only(true, false, false, false));
     }
 
     use super::{

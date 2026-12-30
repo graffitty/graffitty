@@ -136,6 +136,17 @@ bandwidth, real finger gestures and cross-device behavior remain unverified.
   After the fix, simulated hardware keys produced 만, 입력 and 한글.
   Apple Korean 10-key taps produced 입력, 많 and 계속 진행하시오.
   Physical iPad input is unverified.
+- On an iPad simulator, renaming a session left the name without the
+  keyboard: simulated hardware keys reached the app raw and gave ㅎㅏㄴㄱㅡㄹ.
+  After the fix the name has the keyboard as soon as it opens, with the
+  on-screen keyboard down. Tapping the name opens that keyboard, whose keys
+  composed 한, and Return saved it. Korean typed in the terminal afterwards
+  composed. XCTest key presses do not compose on this simulator, in Settings
+  search either. Real keyboard events sent through the simulator's HID client
+  do: they gave 한글 from the first key, Ctrl+Space and Caps Lock switched the
+  language, Return saved the name and Escape left it unchanged. The simulator
+  ignores the LANG1 (한/영) key in Settings search too, so that key and a
+  physical iPad are unverified.
 - On the same Android phone, Samsung 10-key through the release native
   client in a separate test package sent 진, DEL, 진 during 진행.
   The composing text went from 진ㅅ to 짆 before 진히. After retaining

@@ -163,7 +163,6 @@ impl Expansion {
         Some(sheet.from[2].max(sheet.to[2]))
     }
 
-    #[cfg(any(target_os = "macos", test))]
     pub fn animating(&self) -> bool {
         self.motion.is_some()
     }

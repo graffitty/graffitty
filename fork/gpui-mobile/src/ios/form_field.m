@@ -46,6 +46,17 @@ extern bool gpui_scratch_transfers_focus(bool scratch_first_responder, bool scra
     }
     return [super becomeFirstResponder];
 }
+// An empty input view hides the software keyboard while the field's input
+// method still composes hardware keys.
+- (void)gpuiSetImeOnly:(BOOL)hidden {
+    if ((self.inputView != nil) == hidden) return;
+    self.inputView = hidden ? [UIView new] : nil;
+    if (self.isFirstResponder) [self performSelector:@selector(reloadInputViews) withObject:nil afterDelay:0];
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self gpuiSetImeOnly:NO];
+    [super touchesBegan:touches withEvent:event];
+}
 - (BOOL)textField:(UITextField *)field shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)text {
     return !self.blockEdits;
 }
@@ -96,9 +107,12 @@ BOOL gpui_form_update(UIView *host, UIView *scratch, void *window, NSString *ide
     BOOL scratchKeyboard = gpui_scratch_transfers_focus(scratch.isFirstResponder, scratch.inputView != nil);
     BOOL transfer = scratchKeyboard || (fresh && (field.isFirstResponder || field.pendingFocus));
     if (fresh) {
+        // The software keyboard stays down if it was down on the previous field.
+        BOOL imeOnly = field.inputView != nil && !scratchKeyboard && !requested;
         gpui_form_remove(host);
         field = [[GPUIFormField alloc] initWithFrame:frame];
         field.accessibilityIdentifier = identity;
+        [field gpuiSetImeOnly:imeOnly];
         field.gpuiWindow = window;
         field.delegate = field;
         field.textColor = UIColor.whiteColor;

@@ -713,16 +713,11 @@ impl Chromium {
         #[cfg(not(target_os = "macos"))]
         command.arg("--server-pid").arg(std::process::id().to_string());
         #[cfg(target_os = "linux")]
-        let resource_boundary = match terminal_resource_monitor::linux::Boundary::prepare() {
-            Ok(boundary) => {
-                boundary.configure_command(&mut command)?;
-                Some(boundary)
-            }
-            Err(error) => {
-                eprintln!("Chromium {id} resource monitoring unavailable: {error}");
-                None
-            }
-        };
+        let resource_boundary = terminal_resource_monitor::linux::Boundary::prepare().ok();
+        #[cfg(target_os = "linux")]
+        if let Some(boundary) = &resource_boundary {
+            boundary.configure_command(&mut command)?;
+        }
         #[cfg(windows)]
         let child = ChromiumProcess::spawn_detached(command.get_program(), command.get_args())
             .map_err(|e| format!("Cannot launch Chromium host {}: {e}", executable.display()))?;
@@ -936,6 +931,7 @@ impl Chromium {
         let wake = capture_receiver.receiver.waiter().map(Arc::new);
         let wait = wake.clone();
         let mut cdp = Cdp {
+            registered: false, command_state: None,
             resources:crate::resources::ChromiumMonitor::new(resources,id,runtime.pid),
             playwright:playwright::Broker::default(),
             trace_cdp:std::env::var("RUST_LOG").is_ok_and(|v|v.contains("graffitty_cdp")),
@@ -957,16 +953,15 @@ impl Chromium {
                     peer.wait_ready()?;
                 }
                 let ready_deadline = Instant::now() + Duration::from_secs(30);
-                loop {
-                    let state = cdp.state()?;
+                let mut last_state = loop {
+                    let state = cdp.read_state()?;
                     updates.send(Update::State(state.clone()))?;
-                    if !cdp.targets.is_empty() || state["closed"] == true { break; }
+                    if !cdp.targets.is_empty() || state["closed"] == true { break state; }
                     if stopping.load(Ordering::Relaxed) { return Ok(()); }
                     if Instant::now() > ready_deadline { return Err("Chromium window did not become ready".into()); }
                     thread::sleep(Duration::from_millis(25));
-                }
-                let mut last_state = Value::Null;
-                let mut checked = Instant::now() - Duration::from_secs(1);
+                };
+                let mut poll = StatePoll::new(Instant::now());
                 while !stopping.load(Ordering::Relaxed) {
                     cdp.resources.expire_idle();
                     cdp.flush_input()?;
@@ -978,10 +973,19 @@ impl Chromium {
                         };
                         if ticket != 0 { updates.send(Update::Result(ticket,result))?; }
                     }
-                    if cdp.context_dirty || checked.elapsed()>Duration::from_millis(250) {
-                        let state=cdp.state()?;
-                        if state!=last_state { last_state=state.clone();updates.send(Update::State(state))?; }
-                        checked=Instant::now();
+                    if batch != 0 || cdp.context_dirty {
+                        poll.active_until = Instant::now() + Duration::from_secs(1);
+                    }
+                    let mut snapshot = cdp.command_state.take();
+                    if cdp.context_dirty || (snapshot.is_none() && Instant::now() >= cdp.state_deadline(&poll, &last_state)) {
+                        snapshot = Some(cdp.read_state()?);
+                    }
+                    if let Some(state) = snapshot {
+                        if state != last_state {
+                            updates.send(Update::State(state.clone()))?;
+                            last_state = state;
+                        }
+                        poll.checked = Instant::now();
                     }
                     cdp.heartbeat()?;
                     cdp.sync_render_scale()?;
@@ -990,11 +994,11 @@ impl Chromium {
                     // The automation socket has its own short polling budget.
                     // Otherwise frames, CDP replies, input and commands all signal
                     // this wait. Never sleep on queued work after a full batch.
+                    let mut deadline = cdp.state_deadline(&poll, &last_state);
                     if batch < 4 && !cdp.context_dirty && !cdp.playwright.is_active()
                         && let Some(wait) = &wait
                         && let Transport::Shared(peer) = &mut cdp.socket
                     {
-                        let mut deadline = checked + Duration::from_millis(250);
                         let heartbeat = cdp.heartbeat.map_or(cdp.heartbeat_at + PAGE_HEARTBEAT,
                             |(_, sent)| sent + UNRESPONSIVE_PAGE);
                         if heartbeat > Instant::now() { deadline = deadline.min(heartbeat); }
@@ -1314,7 +1318,33 @@ struct Parts {
     /// the new scale or part, cut off.
     left: Option<((u32, u32), Instant)>,
 }
+#[cfg(target_os = "macos")]
+struct StatePoll {
+    checked: Instant,
+    active_until: Instant,
+}
+
+#[cfg(target_os = "macos")]
+impl StatePoll {
+    fn new(now: Instant) -> Self {
+        Self { checked: now, active_until: now + Duration::from_secs(1) }
+    }
+
+    fn deadline(&self, state: &Value, settling: bool, automation: bool) -> Instant {
+        // CEF signals page changes. Keep checking promptly until the capture
+        // and native window have settled, then only reconcile occasionally.
+        let fast = self.checked < self.active_until || settling || automation
+            || state["nativeVisible"] == true || state["tabs"].as_array().is_none_or(Vec::is_empty)
+            || state["tabs"].as_array().is_some_and(|tabs| tabs.iter().any(|tab| tab["loading"] == true));
+        self.checked + if fast { Duration::from_millis(250) } else { Duration::from_secs(2) }
+    }
+}
+
 struct Cdp {
+    #[cfg(target_os = "macos")]
+    registered: bool,
+    #[cfg(target_os = "macos")]
+    command_state: Option<Value>,
     playwright: playwright::Broker,
     trace_cdp: bool,
     chromium_id: u64,
@@ -1857,6 +1887,7 @@ impl Cdp {
                     "renderedWidth":pixels.0,"renderedHeight":pixels.1});
             }
             self.call("Graffitty.resize", size, false)?;
+            self.context_dirty = true;
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -1897,6 +1928,8 @@ impl Cdp {
         }
         let _capture = self.call("Graffitty.capture", json!({"enabled":enabled}), false)?;
         self.streaming = enabled;
+        #[cfg(target_os = "macos")]
+        { self.context_dirty = true; }
         self.expect_first_picture();
         // Frames only arrive from now on.
         if self.parts.awaited.is_some() { self.parts.awaited = Some(Instant::now()); }
@@ -2034,7 +2067,23 @@ impl Cdp {
         self.set_streaming(streaming)?;
         Ok(())
     }
+    #[cfg(target_os = "macos")]
+    fn state_deadline(&self, poll: &StatePoll, state: &Value) -> Instant {
+        let settling = self.streaming && (self.parts.awaited.is_some()
+            || self.last_picture.deadline().is_some() || state["captureFrames"] == 0);
+        poll.deadline(state, settling, self.playwright.is_active())
+    }
+
     fn state(&mut self) -> Result<Value> {
+        let state = self.read_state()?;
+        // A tab command can consume a stateChanged event while reading its
+        // reply. Publish the same snapshot to viewers on this pass.
+        #[cfg(target_os = "macos")]
+        { self.command_state = Some(state.clone()); }
+        Ok(state)
+    }
+
+    fn read_state(&mut self) -> Result<Value> {
         self.context_dirty = false;
         let inventory = self.call("Target.getTargets", json!({}), false)?;
         let mut pages: Vec<_> = inventory["targetInfos"]
@@ -2063,8 +2112,9 @@ impl Cdp {
             let tabs=window["tabs"].as_array().ok_or("Missing window tabs")?;
             pages.retain(|page|tabs.iter().any(|tab|tab["target"]==page["targetId"]));
             pages.sort_by_key(|page|tabs.iter().position(|tab|tab["target"]==page["targetId"]).unwrap_or(usize::MAX));
-            if let Some(endpoint) = self.capture.as_ref().map(|capture| capture.endpoint.clone()) {
-                self.call("Graffitty.registerWindow", json!({"endpoint":endpoint}),false)?;
+            if !self.registered && let Some(capture) = &self.capture {
+                self.call("Graffitty.registerWindow", json!({"endpoint":capture.endpoint}),false)?;
+                self.registered = true;
             }
             diagnostics
         };
@@ -2588,11 +2638,34 @@ mod cdp_tests {
     use super::*;
     use std::collections::BTreeSet;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_settled_embedded_pages_slow_the_state_poll() {
+        let start = Instant::now();
+        let mut poll = StatePoll::new(start);
+        let mut state = json!({"tabs":[{"loading":false}],"nativeVisible":false});
+        let fast = Duration::from_millis(250);
+        assert_eq!(poll.deadline(&state, false, false), start + fast);
+        poll.checked = start + Duration::from_secs(1);
+        assert_eq!(poll.deadline(&state, false, false), poll.checked + Duration::from_secs(2));
+        assert_eq!(poll.deadline(&state, true, false), poll.checked + fast);
+        assert_eq!(poll.deadline(&state, false, true), poll.checked + fast);
+        state["nativeVisible"] = json!(true);
+        assert_eq!(poll.deadline(&state, false, false), poll.checked + fast);
+        state["nativeVisible"] = json!(false);
+        state["tabs"][0]["loading"] = json!(true);
+        assert_eq!(poll.deadline(&state, false, false), poll.checked + fast);
+    }
+
     fn mock_cdp(handler: impl FnMut(Value) -> Option<Value> + Send + 'static) -> Cdp {
         let (_input_tx, inputs) = mpsc::sync_channel(16);
         let resources = Arc::new(terminal_resource_monitor::Service::new().unwrap());
         Cdp {
             playwright: playwright::Broker::default(),
+            #[cfg(target_os = "macos")]
+            registered: false,
+            #[cfg(target_os = "macos")]
+            command_state: None,
             trace_cdp: false,
             chromium_id: 1,
             window_id: None,
@@ -2686,6 +2759,14 @@ mod cdp_tests {
         assert_eq!(cdp.session, "session-1");
         assert_eq!(cdp.tab_ids.get("target-1"), Some(&1));
         assert!(matches!(rx.try_recv(), Ok(Update::State(state)) if state["chromiumId"] == 1));
+        #[cfg(target_os = "macos")]
+        {
+            cdp.command_state = None;
+            cdp.context_dirty = true;
+            let reply = cdp.command("chrome-state", &json!({})).unwrap();
+            assert!(!cdp.context_dirty);
+            assert_eq!(cdp.command_state.take(), Some(reply));
+        }
         assert!(cdp.command("chromium.navigate", &json!({"url": "https://example.org"})).is_ok());
     }
 

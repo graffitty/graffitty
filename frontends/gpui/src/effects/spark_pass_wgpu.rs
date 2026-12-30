@@ -41,6 +41,13 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
+#[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) fn sweep_targets(now: std::time::Instant) -> bool {
+    crate::layer_pass_wgpu::sweep_state(&STATE, |state| {
+        state.outputs.sweep(now) | state.linear_targets.sweep(now)
+    })
+}
+
 /// Match `use_hdr_2d` (`Rgba16Float`) when half-float render+filter is
 /// supported; fall back to `Rgba8UnormSrgb` on GLES so overlapping sparks still
 /// blend in linear light and hardware-decode cleanly on sample.

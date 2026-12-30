@@ -85,6 +85,7 @@ void graffitty_e2e_guard(void) {
     // An unordered window has no screen; frames need one to pace themselves.
     replace(w, @selector(screen), ^NSScreen *(NSWindow *s) { return NSScreen.screens.firstObject; });
     replace(w, @selector(miniaturize:), ^(NSWindow *s, id sender) { note(@"minimize"); order_out(s); });
+    replace(w, @selector(performWindowDragWithEvent:), ^(NSWindow *s, NSEvent *event) { note(@"move window"); });
     replace(w, @selector(toggleFullScreen:), ^(NSWindow *s, id sender) { note(@"fullscreen"); });
     replace(w, @selector(beginSheet:completionHandler:), ^(NSWindow *s, NSWindow *sheet, id handler) { order(sheet, YES, YES); });
     replace(w, @selector(endSheet:), ^(NSWindow *s, NSWindow *sheet) { order_out(sheet); });

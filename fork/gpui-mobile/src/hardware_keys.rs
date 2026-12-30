@@ -248,10 +248,12 @@ pub(crate) const SHORTCUT_BAR_MAX: f32 = 120.0;
 pub(crate) const HARDWARE_AUTO_FOCUS_GRACE: std::time::Duration =
     std::time::Duration::from_millis(500);
 
-/// Periodic recovery only owns the terminal's hidden editor. Leave native
-/// controls and ongoing composition alone even when GPUI still has focus.
-pub(crate) fn should_recover_ime(first: bool, form: bool, modal: bool) -> bool {
-    !first && !form && !modal
+/// Periodic recovery owns the terminal's hidden editor, and a shown form field
+/// that lost the keyboard to the Metal view: there every key would arrive raw,
+/// so Korean would split into jamo. Leave other native controls and ongoing
+/// composition alone even when GPUI still has focus.
+pub(crate) fn should_recover_ime(first: bool, form: bool, metal_first: bool, modal: bool) -> bool {
+    !first && (!form || metal_first) && !modal
 }
 
 /// Whether iOS may auto-focus the hidden `UITextView` (or native form field)
@@ -475,10 +477,12 @@ mod tests {
 
     #[test]
     fn lost_ime_recovers_without_stealing_native_input() {
-        assert!(should_recover_ime(false, false, false));
-        assert!(!should_recover_ime(true, false, false));
-        assert!(!should_recover_ime(false, true, false));
-        assert!(!should_recover_ime(false, false, true));
+        assert!(should_recover_ime(false, false, false, false));
+        assert!(!should_recover_ime(true, false, false, false));
+        assert!(!should_recover_ime(false, true, false, false));
+        assert!(should_recover_ime(false, true, true, false));
+        assert!(!should_recover_ime(false, true, true, true));
+        assert!(!should_recover_ime(false, false, true, true));
     }
 
     #[test]

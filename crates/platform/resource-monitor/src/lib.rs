@@ -79,8 +79,12 @@ enum Command {
     Pause(u64, bool),
     Reset(u64),
     Interval(u64, Duration),
+    Watched(bool),
     Stop,
 }
+
+/// How often to sample while nobody looks. Totals stay complete.
+const UNWATCHED: Duration = Duration::from_secs(10);
 
 /// What 100% means in `Snapshot::cpu_percent`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,6 +103,7 @@ pub struct Service {
     snapshots: Arc<Mutex<HashMap<u64, Snapshot>>>,
     worker: Option<JoinHandle<()>>,
     all_cores_scale: AtomicBool,
+    watched: AtomicBool,
 }
 impl Service {
     pub fn new() -> std::io::Result<Self> {
@@ -113,6 +118,7 @@ impl Service {
             snapshots,
             worker: Some(worker),
             all_cores_scale: AtomicBool::new(true),
+            watched: AtomicBool::new(true),
         })
     }
     /// Applies to every snapshot read afterwards, including earlier samples.
@@ -139,6 +145,15 @@ impl Service {
     }
     pub fn interval(&self, id: u64, value: Duration) {
         let _ = self.tx.send(Command::Interval(id, sane_interval(value)));
+    }
+    /// Whether anyone looks at the snapshots. If not, sampling slows down.
+    /// Returns whether this changed; watching again takes a sample at once.
+    pub fn set_watched(&self, watched: bool) -> bool {
+        let changed = self.watched.swap(watched, Ordering::Relaxed) != watched;
+        if changed {
+            let _ = self.tx.send(Command::Watched(watched));
+        }
+        changed
     }
     pub fn snapshot(&self, id: u64) -> Option<Snapshot> {
         let mut snapshot = self.snapshots.lock().ok()?.get(&id).cloned()?;
@@ -175,12 +190,14 @@ struct Workload {
 }
 impl Workload {
     fn new(pid: u32, interval: Duration, enabled: bool) -> Self {
+        let backend = Backend::new(pid);
+        let (name, memory) = backend.as_ref().map_or(("unavailable", "Memory"), Backend::labels);
         Self {
-            backend: Backend::new(pid),
+            backend,
             snapshot: Snapshot {
                 root_pid: pid,
-                backend: Backend::NAME.into(),
-                memory_label: Backend::MEMORY.into(),
+                backend: name.into(),
+                memory_label: memory.into(),
                 epoch: 1,
                 status: if enabled { "starting" } else { "paused" }.into(),
                 monitoring_since: Some(Instant::now()),
@@ -192,7 +209,7 @@ impl Workload {
             previous: None,
         }
     }
-    fn sample(&mut self) {
+    fn sample(&mut self, watched: bool) {
         let started = Instant::now();
         let reading = match &mut self.backend {
             Ok(b) => b.sample(),
@@ -242,16 +259,17 @@ impl Workload {
                 self.previous = None;
             }
         }
-        self.due = now + self.interval;
+        self.due = now + if watched { self.interval } else { self.interval.max(UNWATCHED) };
     }
 }
 fn run(rx: mpsc::Receiver<Command>, shared: Arc<Mutex<HashMap<u64, Snapshot>>>) {
     let mut workloads: HashMap<u64, Workload> = HashMap::new();
+    let mut watched = true;
     loop {
         let now = Instant::now();
         for (id, w) in &mut workloads {
             if !w.paused && w.due <= now {
-                w.sample();
+                w.sample(watched);
                 if let Ok(mut out) = shared.lock() {
                     out.insert(*id, w.snapshot.clone());
                 }
@@ -275,6 +293,15 @@ fn run(rx: mpsc::Receiver<Command>, shared: Arc<Mutex<HashMap<u64, Snapshot>>>) 
         };
         match command {
             Command::Stop => break,
+            Command::Watched(now) => {
+                watched = now;
+                if watched {
+                    let now = Instant::now();
+                    for w in workloads.values_mut() {
+                        w.due = w.due.min(now);
+                    }
+                }
+            }
             Command::Add(id, pid, interval, enabled) => {
                 let w = Workload::new(pid, interval, enabled);
                 if let Ok(mut out) = shared.lock() {
@@ -313,8 +340,8 @@ fn run(rx: mpsc::Receiver<Command>, shared: Arc<Mutex<HashMap<u64, Snapshot>>>) 
                     // Keep sticky identity; reset history, not workload membership.
                     w.snapshot = Snapshot {
                         root_pid: w.snapshot.root_pid,
-                        backend: Backend::NAME.into(),
-                        memory_label: Backend::MEMORY.into(),
+                        backend: std::mem::take(&mut w.snapshot.backend),
+                        memory_label: std::mem::take(&mut w.snapshot.memory_label),
                         epoch,
                         revision: w.snapshot.revision + 1,
                         monitoring_since: Some(Instant::now()),
@@ -352,6 +379,29 @@ mod tests {
     #[test]
     fn worker_can_stop_without_any_workload() {
         drop(Service::new().unwrap());
+    }
+    #[test]
+    fn sampling_slows_down_while_nobody_looks() {
+        let service = Service::new().unwrap();
+        let revision = || service.snapshot(1).map_or(0, |s| s.revision);
+        let settled = |least: u64| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while revision() < least {
+                assert!(Instant::now() < deadline, "no sample");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        service.register(1, std::process::id(), Duration::from_millis(100), true);
+        settled(3);
+        service.set_watched(false);
+        // One sample may already be under way.
+        std::thread::sleep(Duration::from_millis(300));
+        let slow = revision();
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(revision() <= slow + 1);
+        service.set_watched(true);
+        settled(slow + 3);
+        assert!(!service.snapshot(1).unwrap().coverage_gap, "no CPU time is lost");
     }
     #[test]
     fn all_cores_scale_divides_cpu_by_the_available_logical_cpus() {

@@ -7,15 +7,24 @@ pub(super) struct AgentSource<'a> {
     pub active: Option<&'a Desktop>,
 }
 
+/// Whether a window can take an agent's focus now.
 fn live(ui: &Desktop) -> bool {
     !ui.messages.server_lost() && ui.workspace_topology_ready && !ui.workspace.is_empty()
+}
+
+/// Whether the server's agents are known. They belong to the server, not to
+/// the session in front: a window between two sessions still lists them. Only
+/// a server that has not named its epoch must finish its first session, which
+/// settles the rows' identity.
+fn listed(ui: &Desktop) -> bool {
+    !ui.messages.server_lost() && (!ui.attention.epoch().is_empty() || live(ui))
 }
 
 pub(super) fn agent_sources<'a>(ui: &'a Desktop, cx: &'a App) -> Vec<AgentSource<'a>> {
     let active = cx.active_window().map(|w| w.window_id());
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for view in std::iter::once(ui).chain(ui.other_desktops(cx).into_iter().map(|(_, view)| view)) {
-        if live(view) {
+        if listed(view) {
             groups
                 .entry((
                     view.session_group(),

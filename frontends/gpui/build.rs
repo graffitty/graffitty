@@ -35,6 +35,10 @@ fn main() {
     if !native_metal && !windows_dx11 {
         println!("cargo:rustc-cfg=wgpu_renderer");
     }
+    if os == "windows" {
+        println!("cargo:rerun-if-changed=icons/graffitty.ico");
+        embed_resource::compile("icons/graffitty.rc", embed_resource::NONE).manifest_required().expect("the app icon");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
         println!("cargo:rerun-if-changed=src/mobile/ios_application.m");
         cc::Build::new().file("src/mobile/ios_application.m").flag("-fobjc-arc").compile("graffitty_ios_app");

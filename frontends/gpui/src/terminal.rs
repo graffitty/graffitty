@@ -417,7 +417,12 @@ pub fn surface_rows(
                 let retained = if lens.is_none() && !fx.deforms() {
                     super::terminal_runs::retained(&frame, &fonts, decorations.as_ref())
                 } else { None };
-                let paint_text = |text: SharedString, flags: u8, wide: bool, ink: Rgba, x: Pixels, y: Pixels, window: &mut Window, cx: &mut App, outline: bool| {
+                let density = motion_density.or_else(|| {
+                    (cfg!(target_os = "macos") && !bench_direct_text())
+                        .then(|| glyph_density(scale, window.scale_factor()))
+                });
+                let mut glyphs = CellGlyphs::default();
+                let paint_text = |text: SharedString, flags: u8, wide: bool, ink: Rgba, x: Pixels, y: Pixels, window: &mut Window, cx: &mut App, outline: bool, batch: &mut CellGlyphs, group: bool| {
                     // Only a shape cache miss needs the run and its face.
                     let run = |color: Rgba, strike: Option<Hsla>| text_run(&fonts, &text, flags, wide, color, strike, rule_thick);
                     // The text outline: the glyphs in the outline colour around
@@ -440,6 +445,13 @@ pub fn surface_rows(
                     // ShapedLine adds its own centered baseline to the paint origin.
                     let centered = (px(ch) - line.ascent - line.descent) / 2. + line.ascent;
                     let top = cell_baseline.map_or(y, |b| y + px(b * scale) - centered);
+                    if group && halo.is_none() {
+                        if batch.ink != ink { batch.flush(window, font_px, density); }
+                        if batch.push(line, point(x, top), centered, px(ch), ink) {
+                            return;
+                        }
+                    }
+                    batch.flush(window, font_px, density);
                     let mut paint = |window: &mut Window| {
                         if let Some((halo, width)) = &halo {
                             for (dx, dy) in outline_offsets(*width) {
@@ -448,17 +460,13 @@ pub fn surface_rows(
                         }
                         line.paint(point(x, top), px(ch), gpui::TextAlign::Left, None, window, cx)
                     };
-                    if let Some(density) = motion_density {
-                        let _ = window.with_glyph_mask_density(density, paint);
-                    } else if cfg!(target_os = "macos") && !bench_direct_text() {
-                        // The terminal viewport allocates its glyph strike in half-step sheet densities.
-                        let density = glyph_density(scale, window.scale_factor());
+                    if let Some(density) = density {
                         let _ = window.with_glyph_mask_density(density, paint);
                     } else {
                         let _ = paint(window);
                     }
                 };
-                let paint_sprite = |cp: u32, x: Pixels, y: Pixels, w_cells: u16, ink: Rgba, window: &mut Window, cx: &mut App| {
+                let paint_sprite = |cp: u32, x: Pixels, y: Pixels, w_cells: u16, ink: Rgba, window: &mut Window, cx: &mut App, batch: Option<&mut SpriteRects>| {
                     let sf = window.scale_factor();
                     let snap = |v: f32| (v * sf).round();
                     let (left, top) = (snap(f32::from(x)), snap(f32::from(y)));
@@ -469,7 +477,7 @@ pub fn surface_rows(
                         h: snap(f32::from(y) + ch) - top,
                     };
                     let fg = sprite::Color { r: ink.r, g: ink.g, b: ink.b, a: ink.a };
-                    sprite::draw(&mut SpriteCanvas { window, sf, cx }, cell, fg, sprite_thick, cp);
+                    sprite::draw(&mut SpriteCanvas { window, sf, cx, batch }, cell, fg, sprite_thick, cp);
                 };
                 let paint_underline = |style: Underline, x: Pixels, y: Pixels, w_cells: u16, ul_color: Rgba, window: &mut Window, cx: &mut App| {
                     let sf = window.scale_factor();
@@ -489,7 +497,7 @@ pub fn surface_rows(
                                 w: snap(x0 + cw) - left,
                                 h,
                             };
-                            sprite::underline(&mut SpriteCanvas { window, sf, cx }, cell, color, thick, ul_y, style);
+                            sprite::underline(&mut SpriteCanvas { window, sf, cx, batch: None }, cell, color, thick, ul_y, style);
                         }
                     } else {
                         let left = snap(f32::from(x));
@@ -499,7 +507,7 @@ pub fn surface_rows(
                             w: snap(f32::from(x) + w_cells as f32 * cw) - left,
                             h,
                         };
-                        sprite::underline(&mut SpriteCanvas { window, sf, cx }, cell, color, thick, ul_y, style);
+                        sprite::underline(&mut SpriteCanvas { window, sf, cx, batch: None }, cell, color, thick, ul_y, style);
                     }
                 };
                 let cursor_pos = match frame.cursor.as_slice() {
@@ -510,6 +518,8 @@ pub fn surface_rows(
                     decorations.as_deref().and_then(|d| d.get(&(r, c)).copied())
                 };
                 let rows = rows.start.max(painted_rows.start)..rows.end.min(painted_rows.end);
+                let can_batch = lens.is_none() && !fx.deforms();
+                let mut rects = SpriteRects::default();
                 for (row, cells) in frame.lines.iter().enumerate().take(rows.end).skip(rows.start) {
                     let prepared = retained.as_ref().map(|rows| &rows[row]);
                     let y = bounds.top() + px(row as f32 * ch);
@@ -619,13 +629,22 @@ pub fn surface_rows(
                                     }
                                     _ => (c as u32, ink),
                                 };
-                                paint_sprite(cp, x, y, count, fill, window, cx);
+                                glyphs.flush(window, font_px, density);
+                                paint_sprite(cp, x, y, count, fill, window, cx, can_batch.then_some(&mut rects));
                                 false
                             } else {
-                                paint_text(text, *flags, *width == 2, ink, x, y, window, cx, true);
+                                rects.flush(window);
+                                // A single ASCII line already paints in one layer.
+                                let group = can_batch && !has_decoration && cursor != Some(*col)
+                                    && (i < cells.len() || glyphs.bounds.is_some());
+                                paint_text(text, *flags, *width == 2, ink, x, y, window, cx, true, &mut glyphs, group);
                                 true
                             }
                         };
+                        if has_decoration {
+                            glyphs.flush(window, font_px, density);
+                            rects.flush(window);
+                        }
                         if flags & 8 != 0 {
                             let (ul_style, ul_color) = match dec.filter(|d| d.underline != Underline::None) {
                                 Some(d) => (
@@ -654,6 +673,8 @@ pub fn surface_rows(
                             ));
                         }
                     }
+                    glyphs.flush(window, font_px, density);
+                    rects.flush(window);
                 }
                 super::graphics::paint(layers, false, bounds, scale, graphics_plane, window);
                 fx.draw(bounds, scale, window, cx);
@@ -705,9 +726,9 @@ pub fn surface_rows(
                             if let (Some(c), None) = (chars.next(), chars.next())
                                 && sprite::covers(c as u32)
                             {
-                                paint_sprite(c as u32, origin.x, origin.y, cell.1, fg_under, window, cx);
+                                paint_sprite(c as u32, origin.x, origin.y, cell.1, fg_under, window, cx, None);
                             } else {
-                                paint_text(cell.2.clone().into(), cell.5, cell.1 == 2, fg_under, origin.x, origin.y, window, cx, false);
+                                paint_text(cell.2.clone().into(), cell.5, cell.1 == 2, fg_under, origin.x, origin.y, window, cx, false, &mut glyphs, false);
                             }
                         }
                     } else {
@@ -986,14 +1007,113 @@ pub fn apply_theme(
             theme.palette[index as usize] = color;
         }
     }
+    mirror.invalidate_frame_cache();
     theme::apply(&mut mirror.vt, &theme).map_err(|e| anyhow::anyhow!(e.to_string()))?;
     Ok(theme)
 }
 
 use graffitty_terminal_core::sprite;
 
+/// Keep each cell's own shaping, fallback font and absolute grid origin.
+/// Relative advances can change the subpixel pen at fractional zoom.
+struct CellGlyph {
+    font: FontId,
+    id: GlyphId,
+    origin: Point<Pixels>,
+    pen: Point<Pixels>,
+}
+
+/// Only same-ink monochrome glyphs can share an order. GPUI groups
+/// equal-order sprites by atlas texture before drawing them.
+#[derive(Default)]
+struct CellGlyphs {
+    ink: Rgba,
+    bounds: Option<Bounds<Pixels>>,
+    cells: Vec<CellGlyph>,
+}
+
+impl CellGlyphs {
+    fn push(&mut self, line: &LineLayout, top: Point<Pixels>, baseline: Pixels, height: Pixels, ink: Rgba) -> bool {
+        if line.runs.iter().any(|run| run.glyphs.iter().any(|g| g.is_emoji)) {
+            return false;
+        }
+        self.ink = ink;
+        let bounds = Bounds::new(top, size(line.width, height));
+        self.bounds = Some(self.bounds.map_or(bounds, |prev| prev.union(&bounds)));
+        // Match GPUI paint_line within a shaped line. Reset at each original
+        // cell run so rounding cannot carry across a terminal grid boundary.
+        let mut origin = top;
+        let mut previous_x = px(0.);
+        for run in &line.runs {
+            for glyph in &run.glyphs {
+                origin.x += glyph.position.x - previous_x;
+                previous_x = glyph.position.x;
+                let pen = point(origin.x, origin.y + baseline + glyph.position.y);
+                self.cells.push(CellGlyph { font: run.font_id, id: glyph.id, origin, pen });
+            }
+        }
+        true
+    }
+
+    fn flush(&mut self, window: &mut Window, font_size: Pixels, density: Option<f32>) {
+        let Some(bounds) = self.bounds.take() else { return };
+        let color = self.ink.into();
+        let mut paint = |window: &mut Window| {
+            window.paint_layer(bounds, |window| {
+                let mask = window.content_mask().bounds;
+                let mut font = None;
+                let mut extent = Size::default();
+                for glyph in self.cells.drain(..) {
+                    if font != Some(glyph.font) {
+                        font = Some(glyph.font);
+                        extent = window.text_system().bounding_box(glyph.font, font_size).size;
+                    }
+                    if Bounds::new(glyph.origin, extent).intersects(&mask) {
+                        let _ = window.paint_glyph(glyph.pen, glyph.font, glyph.id, font_size, color);
+                    }
+                }
+            });
+        };
+        if let Some(density) = density {
+            window.with_glyph_mask_density(density, paint);
+        } else {
+            paint(window);
+        }
+    }
+}
+
+/// Share one bounds-tree entry across consecutive quads. GPUI sorts quads
+/// stably within a layer, so overlapping translucent arms still blend twice.
+#[derive(Default)]
+struct SpriteRects(Vec<(Bounds<Pixels>, Rgba)>);
+
+impl SpriteRects {
+    fn layer_bounds(&self) -> Option<Bounds<Pixels>> {
+        if self.0.len() < 3 {
+            return None;
+        }
+        self.0.iter().map(|(bounds, _)| *bounds).reduce(|a, b| a.union(&b))
+    }
+
+    fn flush(&mut self, window: &mut Window) {
+        if self.0.is_empty() { return; }
+        let bounds = self.layer_bounds();
+        let mut draw = |window: &mut Window| {
+            for (bounds, color) in self.0.drain(..) {
+                window.paint_quad(fill(bounds, color));
+            }
+        };
+        if let Some(bounds) = bounds {
+            window.paint_layer(bounds, draw);
+        } else {
+            draw(window);
+        }
+    }
+}
+
 /// Paints the shared sprite glyphs, given in device pixels.
 struct SpriteCanvas<'a> {
+    batch: Option<&'a mut SpriteRects>,
     window: &'a mut Window,
     sf: f32,
     cx: &'a mut App,
@@ -1006,6 +1126,8 @@ impl SpriteCanvas<'_> {
 
     /// Rasterize small glyphs at device resolution and reuse their images.
     fn shape(&mut self, points: &[(f32, f32)], stroke: Option<f32>, c: sprite::Color) {
+        // Equal-order images sort separately from quads.
+        if let Some(batch) = &mut self.batch { batch.flush(self.window); }
         let Some(&first) = points.first() else { return };
         let pad = stroke.map_or(1., |w| w / 2. + 1.);
         let (mut min, mut max) = (first, first);
@@ -1064,7 +1186,12 @@ impl SpriteCanvas<'_> {
 impl sprite::Canvas for SpriteCanvas<'_> {
     fn rect(&mut self, [x, y, w, h]: [f32; 4], c: sprite::Color) {
         let bounds = Bounds::new(self.point((x, y)), size(px(w / self.sf), px(h / self.sf)));
-        self.window.paint_quad(fill(bounds, Rgba { r: c.r, g: c.g, b: c.b, a: c.a }));
+        let color = Rgba { r: c.r, g: c.g, b: c.b, a: c.a };
+        if let Some(batch) = &mut self.batch {
+            batch.0.push((bounds, color));
+        } else {
+            self.window.paint_quad(fill(bounds, color));
+        }
     }
     fn polygon(&mut self, points: &[(f32, f32)], c: sprite::Color) {
         self.shape(points, None, c);
@@ -1073,6 +1200,10 @@ impl sprite::Canvas for SpriteCanvas<'_> {
         self.shape(points, Some(width), c);
     }
 }
+
+#[cfg(all(test, wgpu_renderer))]
+#[path = "terminal_atlas_tests.rs"]
+mod atlas_tests;
 
 #[cfg(test)]
 mod look_tests {
@@ -1472,6 +1603,95 @@ mod run_tests {
     use super::{sprite_rule, text_run};
     use crate::terminal_fonts::FontSet;
     use gpui::{Rgba, StrikethroughStyle, px};
+
+    #[test]
+    fn mixed_korean_and_ascii_share_one_layer_at_original_pens() {
+        use super::CellGlyphs;
+        use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun, point};
+
+        let mut batch = CellGlyphs::default();
+        let mut line = LineLayout::default();
+        for step in 80..=120 {
+            let cw = 8.25 * (step as f32 / 100.);
+            let mut col = 0;
+            let mut expected = Vec::new();
+            for text in ["한", "글", " abc, ", "가", "나", "다"] {
+                let font = FontId(usize::from(!text.is_ascii()));
+                let width = if text.is_ascii() { text.len() } else { 2 };
+                let top = point(px(17.0625 + col as f32 * cw), px(3.625));
+                let baseline = px(1.5 * cw);
+                let mut x = top.x;
+                let mut previous = px(0.);
+                let glyphs = text.char_indices().map(|(index, c)| {
+                    let id = GlyphId(c as u32);
+                    let position = point(px(index as f32 * cw + 0.125), px(-0.25));
+                    x += position.x - previous;
+                    previous = position.x;
+                    expected.push((font, id, point(x, top.y + baseline - px(0.25))));
+                    ShapedGlyph { id, index, position, is_emoji: false }
+                }).collect();
+                line.runs = vec![ShapedRun { font_id: font, glyphs }];
+                line.width = px(width as f32 * cw);
+                assert!(batch.push(&line, top, baseline, px(17.), Rgba::default()));
+                col += width;
+            }
+            let bounds = batch.bounds.take().unwrap();
+            assert_eq!(bounds.left(), px(17.0625));
+            assert_eq!(batch.cells.len(), expected.len());
+            for (cell, expected) in batch.cells.drain(..).zip(expected) {
+                assert_eq!((cell.font, cell.id, cell.pen), expected);
+                assert!(bounds.contains(&cell.origin));
+            }
+        }
+        let mut emoji = line.runs[0].glyphs[0].clone();
+        emoji.is_emoji = true;
+        line.runs[0].glyphs.push(emoji);
+        assert!(!batch.push(&line, point(px(0.), px(0.)), px(12.), px(17.), Rgba::default()));
+        assert!(batch.cells.is_empty() && batch.bounds.is_none());
+    }
+
+    #[test]
+    fn dim_divider_keeps_both_arms_in_one_draw_order() {
+        use super::{SpriteRects, sprite};
+        use gpui::{Bounds, ContentMask, Quad, Scene, point, size};
+
+        struct Divider(SpriteRects);
+        impl sprite::Canvas for Divider {
+            fn rect(&mut self, [x, y, w, h]: [f32; 4], c: sprite::Color) {
+                let bounds = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+                self.0.0.push((bounds, Rgba { r: c.r, g: c.g, b: c.b, a: c.a }));
+            }
+            fn polygon(&mut self, _: &[(f32, f32)], _: sprite::Color) { unreachable!() }
+            fn stroke(&mut self, _: &[(f32, f32)], _: sprite::Color, _: f32) { unreachable!() }
+        }
+
+        let mut divider = Divider(SpriteRects::default());
+        let dim = sprite::Color { r: 1., g: 1., b: 1., a: 0.55 };
+        for i in 0..40 {
+            let cell = sprite::Cell { x: i as f32 * 8., y: 0., w: 8., h: 16. };
+            sprite::draw(&mut divider, cell, dim, 2., '─' as u32);
+        }
+        let batch = divider.0;
+        let layer = batch.layer_bounds().unwrap();
+        assert_eq!(layer, Bounds::new(point(px(0.), px(7.)), size(px(320.), px(2.))));
+        let mut scene = Scene::default();
+        scene.push_layer(layer.scale(1.));
+        for (bounds, color) in &batch.0 {
+            scene.insert_primitive(Quad {
+                bounds: bounds.scale(1.),
+                content_mask: ContentMask { bounds: layer.scale(1.) },
+                background: (*color).into(),
+                ..Default::default()
+            });
+        }
+        scene.pop_layer();
+        scene.finish();
+        assert_eq!(scene.quads.len(), 80);
+        for (quad, (bounds, _)) in scene.quads.iter().zip(&batch.0) {
+            assert_eq!(quad.order, scene.quads[0].order);
+            assert_eq!(quad.bounds, bounds.scale(1.));
+        }
+    }
 
     #[test]
     fn a_text_run_keeps_the_cell_face_and_colours_only_its_own_strike() {

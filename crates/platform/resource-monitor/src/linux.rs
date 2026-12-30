@@ -1,19 +1,15 @@
-//! cgroup v2 accounting. No PGID changes, no root escalation, no RSS fallback.
+//! What a terminal's programs use, without root or PGID changes.
+//!
+//! - In a cgroup of its own, the kernel's exact totals.
+//! - Otherwise, the sum over its process tree in `/proc`.
+mod tree;
+
 use super::{ProcessSnapshot, Reading};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
-
-const DELEGATION_HELP: &str = concat!(
-    "Launch a new server inside a delegated systemd user scope ",
-    "(systemd-run --user --scope -p Delegate=yes), move its launcher into a child cgroup, ",
-    "and enable +cpu +memory in the empty parent's cgroup.subtree_control. ",
-    "Set GRAFFITTY_RESOURCE_CGROUP_PARENT to that parent. ",
-    "See docs/everyday-use/resource-monitor.md#linux-setup for the complete command; ",
-    "existing terminals can keep running without monitoring."
-);
 
 fn membership(pid: &str) -> Result<PathBuf, String> {
     let value = fs::read_to_string(format!("/proc/{pid}/cgroup")).map_err(|e| e.to_string())?;
@@ -40,7 +36,7 @@ impl Boundary {
         };
         if !parent.join("cgroup.controllers").is_file() {
             return Err(format!(
-                "A delegated cgroup-v2 parent is required. {DELEGATION_HELP}"
+                "{} is not a cgroup-v2 group", parent.display()
             ));
         }
         let path = parent.join(format!(
@@ -50,7 +46,7 @@ impl Boundary {
         ));
         fs::create_dir(&path).map_err(|e| {
             format!(
-                "Cannot create terminal cgroup under {}: {e}. {DELEGATION_HELP}",
+                "Cannot create terminal cgroup under {}: {e}",
                 parent.display()
             )
         })?;
@@ -58,7 +54,7 @@ impl Boundary {
         for file in ["cpu.stat", "memory.current"] {
             if !boundary.path.join(file).is_file() {
                 return Err(format!(
-                    "Terminal cgroup lacks {file}; CPU/memory controllers are not enabled under {}. {DELEGATION_HELP}",
+                    "Terminal cgroup lacks {file}; CPU/memory controllers are not enabled under {}",
                     parent.display()
                 ));
             }
@@ -142,19 +138,43 @@ fn validate_boundary(path: &Path, self_cgroup: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) struct Backend {
-    path: PathBuf,
+pub(super) enum Backend {
+    Cgroup(Group),
+    Processes(tree::Tree),
 }
 impl Backend {
-    pub const NAME: &'static str = "linux-cgroup-v2";
-    pub const MEMORY: &'static str = "Cgroup memory";
     pub fn new(pid: u32) -> Result<Self, String> {
+        match Group::of(pid) {
+            Ok(group) => Ok(Self::Cgroup(group)),
+            Err(_) => tree::Tree::new(pid).map(Self::Processes),
+        }
+    }
+    /// The backend's name and what its memory figure means.
+    pub fn labels(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Cgroup(_) => ("linux-cgroup-v2", "Cgroup memory"),
+            Self::Processes(_) => ("linux-proc", "Memory"),
+        }
+    }
+    pub fn sample(&mut self) -> Result<Reading, String> {
+        match self {
+            Self::Cgroup(group) => group.sample(),
+            Self::Processes(tree) => tree.sample(),
+        }
+    }
+}
+
+pub(super) struct Group {
+    path: PathBuf,
+}
+impl Group {
+    fn of(pid: u32) -> Result<Self, String> {
         let path = membership(&pid.to_string())?;
         let self_path = membership("self")?;
         validate_boundary(&path, &self_path)?;
         Ok(Self { path })
     }
-    pub fn sample(&mut self) -> Result<Reading, String> {
+    fn sample(&mut self) -> Result<Reading, String> {
         let stats = fs::read_to_string(self.path.join("cpu.stat")).map_err(|e| e.to_string())?;
         let (user, system) = parse_cpu(&stats)?;
         let memory = fs::read_to_string(self.path.join("memory.current"))
@@ -243,7 +263,7 @@ mod tests {
         fs::write(path.join("cpu.stat"), "user_usec 5\nsystem_usec 2\n").unwrap();
         fs::write(path.join("memory.current"), "1024\n").unwrap();
         fs::write(path.join("cgroup.procs"), "").unwrap();
-        let mut backend = Backend { path: path.clone() };
+        let mut backend = Group { path: path.clone() };
         let reading = backend.sample().unwrap();
         assert_eq!(
             (reading.user, reading.system, reading.memory),
@@ -270,7 +290,7 @@ mod tests {
         let mut child = command.spawn().unwrap();
         assert_eq!(membership(&child.id().to_string()).unwrap(), path);
         assert_ne!(membership("self").unwrap(), path);
-        let mut backend = Backend::new(child.id()).unwrap();
+        let mut backend = Group::of(child.id()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
             let reading = backend.sample().unwrap();

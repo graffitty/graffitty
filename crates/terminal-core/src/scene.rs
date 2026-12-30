@@ -154,8 +154,10 @@ pub fn decode_asset(
     chunk: &graffitty_protocol::terminal_scene::AssetChunk,
     data: Vec<u8>,
 ) -> Result<Arc<[u8]>, Error> {
+    // The size comes from another machine: 2^31 by 2^31 must not wrap to 0 bytes.
+    let size = (chunk.width as usize).checked_mul(chunk.height as usize).and_then(|n| n.checked_mul(4));
     let rgba: Arc<[u8]> = match chunk.format.as_str() {
-        "rgba" if data.len() == chunk.width as usize * chunk.height as usize * 4 => data.into(),
+        "rgba" if size.is_some_and(|size| size > 0 && size == data.len()) => data.into(),
         "png" => {
             let decoder = image::ImageReader::with_format(
                 std::io::Cursor::new(&data),
@@ -180,4 +182,30 @@ pub fn decode_asset(
         return Err("Image content hash mismatch".into());
     }
     Ok(rgba)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server names the size. No size may be accepted for another number of bytes.
+    #[test]
+    fn an_image_is_accepted_only_with_exactly_its_own_bytes() {
+        let sides = [0, 1, 2, 3, 1 << 15, 1 << 16, 1 << 30, 1 << 31, u32::MAX];
+        for (width, height) in sides.into_iter().flat_map(|w| sides.map(|h| (w, h))) {
+            for length in [0usize, 4, 8, 16, 36] {
+                let data = vec![7; length];
+                let mut hash = blake3::Hasher::new();
+                hash.update(&width.to_le_bytes());
+                hash.update(&height.to_le_bytes());
+                hash.update(&data);
+                let chunk = graffitty_protocol::terminal_scene::AssetChunk {
+                    asset: graffitty_protocol::terminal_scene::AssetKey(hash.finalize().to_hex().to_string()),
+                    format: "rgba".into(), width, height, offset: 0, total: length,
+                };
+                let exact = length > 0 && u128::from(width) * u128::from(height) * 4 == length as u128;
+                assert_eq!(decode_asset(&chunk, data).is_ok(), exact, "{width}x{height} with {length} bytes");
+            }
+        }
+    }
 }

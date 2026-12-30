@@ -36,6 +36,7 @@ Short paths start at `frontends/gpui/src/`. Other paths start at the repository 
 | tabs-and-panes/remote-access | `remote_access.rs`, `apps/server/src/host_auth.rs` | [remote-access.py](e2e/cases/tabs-and-panes/remote-access.py) | Windows and Linux. |
 | tabs-and-panes/shift-drag-selection | `pointer.rs`, `crates/terminal-core/src/selection_extend.rs` | [shift-drag-selection.py](e2e/cases/tabs-and-panes/shift-drag-selection.py) | Windows and Linux. |
 | tabs-and-panes/single-tab-window-drag | `tab_bar.rs`, `pane_drag/window_drop.rs` | [single-tab-window-drag.py](e2e/cases/tabs-and-panes/single-tab-window-drag.py) | Windows and Linux. |
+| tabs-and-panes/tab-bar-gap-drag | `window_frame.rs` | [tab-bar-gap-drag.py](e2e/cases/tabs-and-panes/tab-bar-gap-drag.py) | Windows and Linux. |
 | tabs-and-panes/stash-navigation | `pane_drag.rs` `pan_move`, `framing.rs` `pan_by` | [stash-navigation.py](e2e/cases/tabs-and-panes/stash-navigation.py) | Windows and Linux. |
 | tabs-and-panes/stash-outside-main-area | `pane_drag.rs`, `crates/workspace-core/src/tiling.rs` | [stash-outside-main-area.py](e2e/cases/tabs-and-panes/stash-outside-main-area.py) | Windows and Linux. |
 | tabs-and-panes/status-strip-events | `mod_panel.rs` `pane_strips`, `resources.rs` | [status-strip-events.py](e2e/cases/tabs-and-panes/status-strip-events.py) | Windows and Linux. |

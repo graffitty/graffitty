@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -59,6 +60,25 @@ def validate_bundle(bundle: Path) -> None:
             raise ValueError(
                 f"Unexpected development or private file in payload: {path}"
             )
+
+
+def check_app(app: bytes) -> None:
+    """The app must open without a terminal window, and carry its icon."""
+    pe = struct.unpack_from("<I", app, 0x3C)[0]
+    sections, optional_size = struct.unpack_from("<H12xH", app, pe + 6)
+    optional = pe + 24
+    if struct.unpack_from("<H", app, optional + 68)[0] != 2:
+        raise ValueError("Graffitty.exe is a console program: it would open a terminal window")
+    resources = struct.unpack_from("<I", app, optional + 112 + 2 * 8)[0]
+    for index in range(sections):
+        size, address, _, start = struct.unpack_from("<4I", app, optional + optional_size + 40 * index + 8)
+        if resources and address <= resources < address + size:
+            root = start + resources - address
+            named, numbered = struct.unpack_from("<2H", app, root + 12)
+            types = [struct.unpack_from("<I", app, root + 16 + 8 * entry)[0] for entry in range(named + numbered)]
+            if 14 in types:  # RT_GROUP_ICON
+                return
+    raise ValueError("Graffitty.exe has no icon")
 
 
 def find_compiler() -> str:

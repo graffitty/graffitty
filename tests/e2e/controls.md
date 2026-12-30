@@ -342,6 +342,11 @@ above the keyboard should keep its full height. With a hardware keyboard, iPadOS
 only its shortcut bar (at most 120 points): the terminal stays above it and
 the touch key row is hidden. Detach the hardware keyboard while typing; the
 key row and the full on-screen keyboard inset must return.
+With a hardware keyboard, rename a session from its menu and type Korean at once,
+without tapping the name. Syllables must form from the first key, **Ctrl+Space**
+or **Globe** must switch the language, and the full on-screen keyboard must stay
+down. Tap the name: the on-screen keyboard may open. Repeat after opening and
+hiding the on-screen keyboard, in a window for each connected server.
 Opening the installed SwiftKey Polyglot keyboard in Programming Mode must also
 complete its modifier handshake across the two application processes. A private
 keyboard Parcelable must never crash Graffitty; malformed messages are rejected

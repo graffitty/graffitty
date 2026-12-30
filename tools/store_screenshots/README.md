@@ -12,11 +12,11 @@ Look at every picture in `tools/store_screenshots/pictures/store/` before you up
 
 ## Keep the pictures
 
-`pictures/` is in DVC: `raw` as taken, `store` with frames and captions. After a change:
+`pictures/` is in DVC: `raw` as taken, `store` with frames and captions. So is `fonts/`. After a change:
 
 ```sh
-dvc add tools/store_screenshots/pictures
-git add tools/store_screenshots/pictures.dvc
+dvc add tools/store_screenshots/pictures tools/store_screenshots/fonts
+git add tools/store_screenshots/pictures.dvc tools/store_screenshots/fonts.dvc
 ```
 
 ## Upload them
@@ -31,8 +31,25 @@ git add tools/store_screenshots/pictures.dvc
 | App Store | iPhone with Dynamic Island, large screen | `iphone-large` |
 | App Store | iPhone Duo | `iphone-duo`: folded and open pictures in one set |
 | App Store | iPad, 13-inch | `ipad` |
+| YouTube | Channel banner | `youtube-banner-en.png` |
+| YouTube | Channel banner, Graffitty Korea | `youtube-banner-ko.png` |
 
 The stores need nothing from `raw`. `banner-large.png` is for websites and posts.
+
+## Rebuild only the YouTube banners
+
+```sh
+uv run tools/store_screenshots/compose.py --youtube
+```
+
+It reads the phone and tablet pictures in `pictures/raw` and writes only
+`youtube-banner-en.png` and `youtube-banner-ko.png`. Everything a phone shows
+is in the middle 1546 x 423.
+
+The Korean font is `fonts/Pretendard-SemiBold.otf`, in DVC with its licence
+(SIL OFL 1.1). To get it again, download from
+[Pretendard v1.3.9](https://github.com/orioncactus/pretendard/tree/v1.3.9):
+`packages/pretendard/dist/public/static/Pretendard-SemiBold.otf` and `LICENSE`.
 
 ## Set up once
 

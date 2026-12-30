@@ -56,6 +56,7 @@ struct PendingUpload {
 }
 
 struct WgpuAtlasTextures {
+    repaintable_bytes: usize,
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     max_texture_size: u32,
@@ -79,6 +80,7 @@ impl WgpuAtlas {
     ) -> Self {
         let max_texture_size = max_atlas_dimension(&device);
         WgpuAtlas(Mutex::new(AtlasState::new(WgpuAtlasTextures {
+            repaintable_bytes: 0,
             device,
             queue,
             max_texture_size,
@@ -126,6 +128,7 @@ impl WgpuAtlas {
     /// Use this for incremental recovery when the device is still valid.
     pub fn clear(&self) {
         self.0.lock().clear(|textures| {
+            textures.repaintable_bytes = 0;
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
         });
@@ -135,6 +138,7 @@ impl WgpuAtlas {
     /// The atlas will lazily recreate textures as needed on subsequent frames.
     pub fn handle_device_lost(&self, context: &WgpuContext) {
         self.0.lock().clear(|textures| {
+            textures.repaintable_bytes = 0;
             textures.device = context.device.clone();
             textures.queue = context.queue.clone();
             textures.max_texture_size = max_atlas_dimension(&context.device);
@@ -157,6 +161,10 @@ impl PlatformAtlas for WgpuAtlas {
     fn remove(&self, key: &AtlasKey) {
         self.0.lock().remove(key);
     }
+
+    fn trim(&self) -> u64 {
+        self.0.lock().trim()
+    }
 }
 
 impl AtlasBackend for WgpuAtlasTextures {
@@ -168,9 +176,15 @@ impl AtlasBackend for WgpuAtlasTextures {
         size: Size<DevicePixels>,
         bytes: &[u8],
     ) -> Result<AtlasTile> {
-        let tile = self.allocate(size, kind).context("failed to allocate")?;
-        self.upload_texture(tile.texture_id, tile.bounds, bytes);
-        Ok(tile)
+        self.insert_tile(kind, size, bytes, false)
+    }
+
+    fn insert_image(&mut self, size: Size<DevicePixels>, bytes: &[u8]) -> Result<AtlasTile> {
+        self.insert_tile(AtlasTextureKind::Polychrome, size, bytes, true)
+    }
+
+    fn repaintable_page_bytes(&self) -> Option<usize> {
+        Some(self.repaintable_bytes)
     }
 
     fn remove(&mut self, tile: AtlasTile) {
@@ -183,6 +197,7 @@ impl AtlasBackend for WgpuAtlasTextures {
             texture.allocator.deallocate(tile.tile_id.into());
             texture.decrement_ref_count();
             if texture.is_unreferenced() {
+                self.repaintable_bytes -= texture.repaintable_bytes;
                 self.pending_uploads
                     .retain(|upload| upload.id != texture.id);
                 self.storage[id.kind]
@@ -196,10 +211,23 @@ impl AtlasBackend for WgpuAtlasTextures {
 }
 
 impl WgpuAtlasTextures {
+    fn insert_tile(
+        &mut self,
+        kind: AtlasTextureKind,
+        size: Size<DevicePixels>,
+        bytes: &[u8],
+        image: bool,
+    ) -> Result<AtlasTile> {
+        let tile = self.allocate(size, kind, image).context("failed to allocate")?;
+        self.upload_texture(tile.texture_id, tile.bounds, bytes);
+        Ok(tile)
+    }
+
     fn allocate(
         &mut self,
         size: Size<DevicePixels>,
         texture_kind: AtlasTextureKind,
+        image: bool,
     ) -> Option<AtlasTile> {
         let max_texture_size = self.max_texture_size.min(MAX_ATLAS_DIMENSION) as i32;
         if size.width.0 <= 0
@@ -216,13 +244,14 @@ impl WgpuAtlasTextures {
             if let Some(tile) = textures
                 .iter_mut()
                 .rev()
+                .filter(|texture| (texture.repaintable_bytes == 0) == image)
                 .find_map(|texture| texture.allocate(size))
             {
                 return Some(tile);
             }
         }
 
-        self.push_texture_and_allocate(size, texture_kind, max_texture_size)
+        self.push_texture_and_allocate(size, texture_kind, max_texture_size, image)
     }
 
     fn push_texture_and_allocate(
@@ -230,6 +259,7 @@ impl WgpuAtlasTextures {
         min_size: Size<DevicePixels>,
         kind: AtlasTextureKind,
         max_texture_size: i32,
+        image: bool,
     ) -> Option<AtlasTile> {
         const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
             width: DevicePixels(1024),
@@ -279,7 +309,15 @@ impl WgpuAtlasTextures {
 
         let tile = make_tile(id, allocation, min_size);
 
+        let repaintable_bytes = if image {
+            0
+        } else {
+            let bpp = if kind == AtlasTextureKind::Monochrome { 1 } else { 4 };
+            size.width.0 as usize * size.height.0 as usize * bpp
+        };
+        self.repaintable_bytes += repaintable_bytes;
         let atlas_texture = WgpuAtlasTexture {
+            repaintable_bytes,
             id,
             generation,
             allocator,
@@ -387,6 +425,8 @@ struct WgpuAtlasTexture {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     format: wgpu::TextureFormat,
+    /// Zero for pages reserved for owner-managed images.
+    repaintable_bytes: usize,
     live_atlas_keys: u32,
 }
 
@@ -533,6 +573,33 @@ mod tests {
             .expect("tile should be created");
         atlas.remove(&key);
         atlas.before_frame();
+        Ok(())
+    }
+
+    /// Every step of a zoom has letters of its own. Their pages stay bounded,
+    /// images stay, and a crowded window does not start over on every frame.
+    #[test]
+    fn pages_of_past_zoom_steps_are_freed() -> anyhow::Result<()> {
+        let (device, queue) = test_device_and_queue()?;
+        for letters in [1, 9, 40, 100] {
+            let atlas = WgpuAtlas::new(device.clone(), queue.clone(), wgpu::TextureFormat::Bgra8Unorm);
+            let image = try_insert(&atlas, image_key(1), 8, 8)?.unwrap();
+            let mut trims = 0;
+            for step in 0..240 {
+                let now = atlas.trim();
+                assert!(now - trims <= 1);
+                trims = now;
+                for letter in 0..letters {
+                    let AtlasKey::Glyph(mut key) = glyph_key(letter) else { unreachable!() };
+                    key.font_size = px(8. + step as f32 / 64.);
+                    assert!(try_insert(&atlas, AtlasKey::Glyph(key), 1000, 1000)?.is_some());
+                }
+                let pages = atlas.0.lock().backend.storage[AtlasTextureKind::Monochrome].textures.iter().flatten().count();
+                assert!(pages as u32 <= 68.max(5 * letters) + letters, "{letters} letters: {pages} pages at step {step}");
+            }
+            assert!(trims >= 1 && trims <= 240 / 3, "{letters} letters: {trims} trims");
+            assert!(atlas.get_texture_info(image.texture_id).is_some());
+        }
         Ok(())
     }
 

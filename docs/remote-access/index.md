@@ -52,6 +52,8 @@ start. To end them, run `gft server stop --kill-sessions`. Use a user service: a
 2. Enter the host’s LAN or Tailscale address, port, and password.
 3. Select **Save and connect**. Use **Sessions** to switch sessions after login.
 
+You can do this with the keyboard alone. **Tab** moves between controls, **Space** or **Enter** presses one, and the arrows change a stream quality choice.
+
 Sharing is off by default. Android requires a server and has no local terminal mode.
 
 ## Connect to the Graffitty server through an SSH tunnel

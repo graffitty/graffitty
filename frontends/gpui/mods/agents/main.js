@@ -9,7 +9,7 @@
 // and session share a caption.
 
 import { View, div, svg, image, v_flex, h_flex } from "graffitty-ui";
-import { agents, live, run, theme, props, tr } from "graffitty";
+import { agents, live, run, theme, props, shared, setShared, tr } from "graffitty";
 
 const HOVER = "#ffffff0a";
 const RANK = { blocked: 3, working: 2, done: 1, idle: 0 };
@@ -46,13 +46,21 @@ const context = (row) => [row.remote, row.session].filter(Boolean).join(" · ");
 
 export default class Agents extends View {
   init(_props, cx) {
-    this.folded = new Set();
-    this.foldedRows = new Set();
     this.hovered = null;
     // The row whose single click last revealed its agent.
     this.revealed = null;
     // Elapsed times are whole minutes; refresh them every 30 s, as herdr does.
     cx.timer.every(30000, (cx) => cx.notify());
+  }
+
+  // Every server's panel folds the same groups and rows.
+  fold(kind, id, cx) {
+    // Rows of agents that ended leave the saved list.
+    const listed = kind === "folded_rows" && new Set(agents().map((a) => a.id));
+    const folded = new Set((shared(`agents.${kind}`) ?? []).filter((id) => !listed || listed.has(id)));
+    folded.has(id) ? folded.delete(id) : folded.add(id);
+    setShared(`agents.${kind}`, [...folded]);
+    cx.notify();
   }
 
   pressAgent(id, e, cx) {
@@ -153,8 +161,7 @@ export default class Agents extends View {
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        open ? this.foldedRows.add(a.id) : this.foldedRows.delete(a.id);
-        cx.notify();
+        this.fold("folded_rows", a.id, cx);
       })
       .child(svg(open ? "chevron-down.svg" : "chevron-right.svg").size(11).flex_none())
       .when(!open, (el) => el.child(String(subs.length)));
@@ -208,6 +215,8 @@ export default class Agents extends View {
   render() {
     const t = theme();
     const list = agents();
+    this.folded = new Set(shared("agents.folded") ?? []);
+    this.foldedRows = new Set(shared("agents.folded_rows") ?? []);
     const selected = live("agent_selection") || "";
     const now = Date.now() / 1000;
     if (props()?.compact) {
@@ -232,10 +241,7 @@ export default class Agents extends View {
         .id(`sec-${g.label}`).px(4).h(26).flex_none().gap(6).items_center().text_size(11).cursor_pointer()
         .text_color(t[SECTION_COLOR[g.label]] ?? t.idle)
         .hover((s) => s.text_color(t.foreground))
-        .on_click((_e, cx) => {
-          open ? this.folded.add(g.label) : this.folded.delete(g.label);
-          cx.notify();
-        })
+        .on_click((_e, cx) => this.fold("folded", g.label, cx))
         .child(div().child(`${tr(g.label)}  ${g.members.length}`))
         .when(!open, (el) => el.child(div().child("›")));
     };

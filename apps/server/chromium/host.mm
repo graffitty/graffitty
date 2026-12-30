@@ -101,8 +101,28 @@ static void event(NSDictionary *value) {
     output << std::endl;
 }
 // Native CEF callbacks invalidate UI state; idle hosts publish nothing.
-static bool chromeStateDirty = true;
-static void chromeStateChanged() { chromeStateDirty = true; }
+static NSTimer *housekeeping;
+static double activeUntil;
+static bool quietTimer;
+static void noteActivity(double seconds = 1) {
+    activeUntil = std::max(activeUntil, NSProcessInfo.processInfo.systemUptime + seconds);
+    if (quietTimer) {
+        quietTimer = false;
+        housekeeping.fireDate = [NSDate dateWithTimeIntervalSinceNow:0.02];
+    }
+}
+
+static bool chromeStateDirty = false;
+static void flushServerOutput();
+static void publishChromeStateChange();
+static void chromeStateChanged() {
+    noteActivity();
+    if (chromeStateDirty || ending) return;
+    chromeStateDirty = true;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        publishChromeStateChange();
+    });
+}
 static void alloyTabCommand(NSDictionary *command);
 static int createAlloyTab(NSString *url);
 static void publishChromeStateChange() {
@@ -1049,21 +1069,28 @@ int main(int argc, char **argv) {
         configureBrowser(info, chromiumSettings);
         CefBrowserHost::CreateBrowser(info, new Client, url, chromiumSettings, nullptr, nullptr);
         pid_t owner = getppid();
-        NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.02
-                                                         repeats:YES
-                                                           block:^(NSTimer *) {
-                                                             pollServerControl();
-                                                             pollPlaywrightPipe();
-                                                             syncTabBridge();
-                                                             syncRenderScale();
-                                                             for (auto &page : pages)
-                                                                 guardWindowClose(windowFor(page));
-                                                             if (getppid() != owner) {
-                                                                 if (!ending)
-                                                                     closeAll();
-                                                             }
-                                                             publishChromeStateChange();
-                                                           }];
+        noteActivity();
+        housekeeping = [NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *timer) {
+            quietTimer = false;
+            pollServerControl();
+            pollPlaywrightPipe();
+            syncTabBridge();
+            syncRenderScale();
+            for (auto &page : pages) {
+                guardWindowClose(windowFor(page));
+                if (!tabPageTargets[@(page->GetIdentifier())]) noteActivity();
+            }
+            if (getppid() != owner && !ending) closeAll();
+            publishChromeStateChange();
+            if (!serverOutput.empty() || !playwrightOutput.empty() || alloyTabCreations.count ||
+                tabBridgePending.count || historyPending.count || tabClassifyPending.count)
+                noteActivity();
+            // Read sources and CEF callbacks bring the next tick forward.
+            if (NSProcessInfo.processInfo.systemUptime >= activeUntil) {
+                quietTimer = true;
+                timer.fireDate = [NSDate dateWithTimeIntervalSinceNow:0.25];
+            }
+        }];
         // Embedded chromiums have no visible Cocoa window even while the
         // owner is serving them. App Nap can throttle this timer past the CDP
         // timeout when a workspace tab is hidden.
@@ -1075,7 +1102,8 @@ int main(int argc, char **argv) {
                               reason:@"Serve the Graffitty chromium session"];
         CefRunMessageLoop();
         if (ownerActivity) [NSProcessInfo.processInfo endActivity:ownerActivity];
-        [timer invalidate];
+        [housekeeping invalidate];
+        housekeeping = nil;
         tabBridgeOwner = nullptr;
         view().active = nullptr;
         pages.clear();

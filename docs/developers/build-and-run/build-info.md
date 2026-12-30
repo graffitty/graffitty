@@ -15,7 +15,7 @@ uv run tools/build_info.py
 
 - Application versions come from `v`-prefixed Git tags, with revision and dirty-state details for development builds.
 - Set `GRAFFITTY_BUILD_VERSION=1.2.3` to name the version yourself. Every build command then uses it instead of the tag-derived one, also in an untagged or modified tree; the revision and dirty state are still recorded. Use the same value for every platform of a release.
-- Source archives must include the generated file so builds work without Git.
+- A source copy without Git needs `GRAFFITTY_BUILD_REVISION=<full commit id>`, or the generated file, or its **Git revision** says unknown.
 - Missing runtime metadata appears as unknown; source pins cannot establish which binary is installed.
 
 ## Package versions

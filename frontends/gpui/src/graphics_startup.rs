@@ -310,7 +310,7 @@ fn stop(app: u32) {
     }
 }
 
-fn text(key: &str) -> String {
+pub(crate) fn text(key: &str) -> String {
     let choice = crate::commands::configuration().ok().and_then(|(resolved, _, _)| resolved.settings.language);
     let locale = localization::effective(None, choice.as_deref().unwrap_or("auto"));
     localization::text(locale, key).into_owned()
