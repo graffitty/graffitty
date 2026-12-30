@@ -942,26 +942,23 @@ impl PlatformWindow for WindowsWindow {
         self.state.background_appearance.set(background_appearance);
         let hwnd = self.0.hwnd;
 
-        // using Dwm APIs for Mica and MicaAlt backdrops.
-        // others follow the set_window_composition_attribute approach
+        // Graffitty: DWM draws every material, Acrylic too, where it can
+        // (Windows 11 22H2). The older accent API shows no blur on current
+        // builds, so it is only the fallback for Acrylic. Each change also
+        // removes the material before it.
+        let material = match background_appearance {
+            WindowBackgroundAppearance::Opaque | WindowBackgroundAppearance::Transparent => 1, // DWMSBT_NONE
+            WindowBackgroundAppearance::Blurred => 3, // DWMSBT_TRANSIENTWINDOW: Acrylic
+            WindowBackgroundAppearance::MicaBackdrop => 2, // DWMSBT_MAINWINDOW
+            WindowBackgroundAppearance::MicaAltBackdrop => 4, // DWMSBT_TABBEDWINDOW
+        };
+        let drawn = dwm_set_window_composition_attribute(hwnd, material);
         match background_appearance {
-            WindowBackgroundAppearance::Opaque => {
-                set_window_composition_attribute(hwnd, None, 0);
-            }
-            WindowBackgroundAppearance::Transparent => {
-                set_window_composition_attribute(hwnd, None, 2);
-            }
-            WindowBackgroundAppearance::Blurred => {
+            WindowBackgroundAppearance::Transparent => set_window_composition_attribute(hwnd, None, 2),
+            WindowBackgroundAppearance::Blurred if !drawn => {
                 set_window_composition_attribute(hwnd, Some((0, 0, 0, 0)), 4);
             }
-            WindowBackgroundAppearance::MicaBackdrop => {
-                // DWMSBT_MAINWINDOW => MicaBase
-                dwm_set_window_composition_attribute(hwnd, 2);
-            }
-            WindowBackgroundAppearance::MicaAltBackdrop => {
-                // DWMSBT_TABBEDWINDOW => MicaAlt
-                dwm_set_window_composition_attribute(hwnd, 4);
-            }
+            _ => set_window_composition_attribute(hwnd, None, 0),
         }
     }
 
@@ -1672,27 +1669,25 @@ fn retrieve_window_placement(
     Ok(placement)
 }
 
-fn dwm_set_window_composition_attribute(hwnd: HWND, backdrop_type: u32) {
+/// Whether DWM took the material.
+fn dwm_set_window_composition_attribute(hwnd: HWND, backdrop_type: u32) -> bool {
     let mut version = unsafe { std::mem::zeroed() };
     let status = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut version) };
 
     // DWMWA_SYSTEMBACKDROP_TYPE is available only on version 22621 or later
     // using SetWindowCompositionAttributeType as a fallback
     if !status.is_ok() || version.dwBuildNumber < 22621 {
-        return;
+        return false;
     }
 
     unsafe {
-        let result = DwmSetWindowAttribute(
+        DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
             &backdrop_type as *const _ as *const _,
             std::mem::size_of_val(&backdrop_type) as u32,
-        );
-
-        if !result.is_ok() {
-            return;
-        }
+        )
+        .is_ok()
     }
 }
 

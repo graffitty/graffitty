@@ -69,6 +69,11 @@ impl Pool {
         self.targets.clear();
     }
 
+    #[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+    pub(crate) fn sweep(&mut self, now: std::time::Instant) -> bool {
+        self.targets.sweep(now)
+    }
+
     fn alloc_target(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
@@ -145,6 +150,59 @@ pub struct Pass {
 }
 
 pub type Cache = RefCell<Option<Pass>>;
+
+#[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) fn sweep_state<S: 'static>(
+    cache: &'static LocalKey<RefCell<Option<S>>>,
+    sweep: impl FnOnce(&mut S) -> bool,
+) -> bool {
+    cache.with(|slot| {
+        // A nested render can reach the timer while this pass is encoding.
+        // Leave its targets alone and retry on the next sweep.
+        let Ok(mut state) = slot.try_borrow_mut() else { return true };
+        state.as_mut().is_some_and(sweep)
+    })
+}
+
+#[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) fn sweep_cache(cache: &'static LocalKey<Cache>, now: std::time::Instant) -> bool {
+    sweep_state(cache, |pass| pass.pool.sweep(now))
+}
+
+/// Check every pass even if another pass still has recent targets.
+#[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+fn sweep_targets() -> bool {
+    let now = std::time::Instant::now();
+    crate::effects::sweep_targets(now)
+        | crate::graph::sweep_targets(now)
+        | crate::flat_world::sweep_targets(now)
+        | crate::session_transition::sweep_targets(now)
+        | crate::dock_slide::sweep_targets(now)
+        | sweep_cache(&crate::graphics::PLANE_PASS, now)
+}
+
+/// One foreground task covers every window on this thread. Its first
+/// check includes targets acquired during the final paint after render.
+#[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) fn release_idle_targets(cx: &gpui::App) {
+    thread_local! {
+        static ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    sweep_targets();
+    if ARMED.replace(true) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(pool::IDLE).await;
+            if !sweep_targets() {
+                break;
+            }
+        }
+        ARMED.set(false);
+    })
+    .detach();
+}
 
 pub fn clear(cache: &'static LocalKey<Cache>) {
     cache.with_borrow_mut(|cached| *cached = None);
@@ -358,6 +416,17 @@ fn run_chain<T: Copy>(
 #[cfg(test)]
 mod tests {
     use super::{bounded_extent, fits_texture_limit};
+
+    #[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+    #[test]
+    fn busy_pass_defers_cleanup_until_the_next_sweep() {
+        thread_local! {
+            static PASS: super::Cache = const { super::Cache::new(None) };
+        }
+        let now = std::time::Instant::now();
+        PASS.with_borrow_mut(|_| assert!(super::sweep_cache(&PASS, now)));
+        assert!(!super::sweep_cache(&PASS, now));
+    }
 
     #[test]
     fn texture_limit_and_fractional_scale_boundaries() {

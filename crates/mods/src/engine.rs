@@ -244,6 +244,14 @@ impl State {
     }
 }
 
+/// Where a copy's lists are scrolled, and the rows they show there, for
+/// another copy of the same mod.
+#[derive(Clone, Default)]
+pub struct ScrollView {
+    pub offsets: HashMap<String, f32>,
+    visible: HashMap<String, Vec<(String, f32)>>,
+}
+
 /// The mod host: owns the runtime and every loaded copy.
 pub struct Mods {
     rt: Runtime,
@@ -705,16 +713,19 @@ impl Mods {
     }
 
     /// List offsets in logical pixels, independent of the host's pointer state.
-    pub fn scroll_offsets(&self, id: CopyId) -> Option<HashMap<String, f32>> {
-        Some(self.state.borrow().copies.get(&id)?.interaction.scroll.clone())
+    pub fn scroll_view(&self, id: CopyId) -> Option<ScrollView> {
+        let state = self.state.borrow();
+        let input = &state.copies.get(&id)?.interaction;
+        Some(ScrollView { offsets: input.scroll.clone(), visible: input.last_visible.clone() })
     }
 
     /// Restore before layout so the new contents determine the scroll limits.
-    pub fn restore_scroll(&mut self, id: CopyId, offsets: HashMap<String, f32>) {
+    pub fn restore_scroll(&mut self, id: CopyId, view: ScrollView) {
         let mut state = self.state.borrow_mut();
         let Some(copy) = state.copies.get_mut(&id) else { return };
         let input = &mut copy.interaction;
-        input.scroll = offsets;
+        input.scroll = view.offsets;
+        input.last_visible = view.visible;
         input.bands.clear();
         input.anchors.clear();
         input.gesture_list = None;

@@ -6,6 +6,7 @@
 """Put each screenshot in a device frame, on a background, under its caption.
 
     uv run tools/store_screenshots/compose.py [DEVICE…]
+    uv run tools/store_screenshots/compose.py --youtube   # Only the YouTube banners.
 
 Reads pictures/raw/ and captions.toml, writes
 pictures/store/DEVICE/. See README.md."""
@@ -17,6 +18,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from capture import HERE, PICTURES, ROOT, devices
 
 FONT = ROOT / "frontends/gpui/fonts/OpenSansSemiBold.ttf"
+KOREAN = HERE / "fonts/Pretendard-SemiBold.otf"  # In DVC: Open Sans has no Korean.
 LOGO = ROOT / "frontends/gpui/icons/graffitty-logo.webp"
 BASE = (13, 16, 28)
 ORDER = ["computers", "terminals", "terminal", "agents", "graph", "world"]
@@ -71,9 +73,9 @@ def drop(canvas, device, at):
     canvas.paste(device, at, device)
 
 
-def fit(text, size, width):
+def fit(text, size, width, file=FONT):
     """The font at `size`, or smaller when the text would be too wide."""
-    while (font := ImageFont.truetype(str(FONT), size)).getlength(text) > width:
+    while (font := ImageFont.truetype(str(file), size)).getlength(text) > width:
         size -= 2
     return font
 
@@ -129,9 +131,44 @@ def feature(phone, tablet, caption):
     return canvas
 
 
+def youtube(phone, tablet, captions):
+    """YouTube's channel banners, 2560 x 1440. A phone shows only the middle 1546 x 423, a
+    computer the middle 2560 x 423, a TV all of it: everything but the light is in that middle."""
+    with Image.open(LOGO) as logo:
+        logo = logo.convert("RGBA")
+        logo = logo.resize((600, round(logo.height * 600 / logo.width)), Image.Resampling.LANCZOS)
+    for language, file in (("ko", KOREAN), ("en", FONT)):
+        caption = captions[f"youtube-{language}"]
+        canvas = background((2560, 1440), caption["glow"])
+        lines = caption["title"].split("\n")
+        font = min((fit(line, 42, 590, file) for line in lines), key=lambda f: f.size)
+        step = round(font.size * 1.22)
+        y = 562 - (len(lines) - 1) * step // 2  # Logo and text stay in the middle with a second line.
+        canvas.paste(logo, (560, y), logo)
+        for number, line in enumerate(lines):
+            ImageDraw.Draw(canvas).text((566, y + logo.height + 22 + number * step), line, font=font, fill="white")
+        drop(canvas, framed(tablet, 610), (1270, 532))
+        drop(canvas, framed(phone, 144, ANDROID_CORNER), (1848, 600))
+        target = PICTURES / f"store/youtube-banner-{language}.png"
+        canvas.save(target, optimize=True)
+        print(target.relative_to(ROOT))
+
+
+def plain(known, sideways, scene):
+    """The picture as taken on the last plain phone, or tablet, of config.toml: the one main() puts in a banner."""
+    for name in reversed(known):
+        file = PICTURES / "raw" / name / f"{scene}.png"
+        if known[name].get("sideways", False) == sideways and "scenes" not in known[name] and file.is_file():
+            with Image.open(file) as file:
+                return file.convert("RGB")
+    sys.exit(f"pictures/raw has no {scene} picture for the YouTube banners")
+
+
 def main():
     captions = tomllib.loads((HERE / "captions.toml").read_text())
     known = devices()
+    if sys.argv[1:] == ["--youtube"]:  # From pictures/raw: no other file in pictures/store is deleted or written.
+        return youtube(plain(known, False, "terminal"), plain(known, True, "world"), captions)
     chosen = sys.argv[1:] or [name for name in known if (PICTURES / "raw" / name).is_dir()]
     if missing := set(chosen) - set(known):
         sys.exit(f"config.toml has no device named {', '.join(sorted(missing))}")
@@ -176,6 +213,7 @@ def main():
             target = PICTURES / f"store/{target}.png"
             banner.resize(size, Image.Resampling.LANCZOS).save(target, optimize=True)
             print(target.relative_to(ROOT))
+        youtube(phone, tablet, captions)
 
 
 if __name__ == "__main__":

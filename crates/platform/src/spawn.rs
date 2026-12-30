@@ -3,6 +3,16 @@ use graffitty_protocol::limits::TerminalLimits;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// A command for a helper program that needs no terminal window. The Windows
+/// app has no console, so Windows would open one for each console program.
+pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+    command
+}
+
 pub struct Prepared {
     pub shell: PathBuf,
     pub args: Vec<String>,

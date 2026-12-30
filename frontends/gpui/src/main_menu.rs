@@ -538,6 +538,9 @@ fn command_hint(bindings: &graffitty_client_config::bindings::ResolvedBindings, 
     shortcuts.iter().find(|s| s.prefix).map(|s| format!("{}, {}", key_label(&bindings.prefix), key_label(&s.chord)))
 }
 
+/// The space between the pill and its touch target's top and bottom.
+const PILL_TRIM: f32 = 6.;
+
 /// MobileMenu's surface: a low pill, its 44 pt touch target trimmed 6 pt
 /// top and bottom; fill, outline and shadow deepen as it expands.
 fn pill(progress: f32) -> Div {
@@ -546,8 +549,8 @@ fn pill(progress: f32) -> Div {
         .absolute()
         .left_0()
         .right_0()
-        .top(px(6.))
-        .bottom(px(6.))
+        .top(px(PILL_TRIM))
+        .bottom(px(PILL_TRIM))
         .rounded_full()
         .bg(Hsla::from(rgb(0x0e0e11)).opacity(mix(0.10, 0.92)))
         .border_1()
@@ -666,8 +669,8 @@ impl Desktop {
             return bar.child(
                 div()
                     .id("expand-menu")
+                    .group("expand-menu")
                     .cursor_pointer()
-                    .hover(|style| style.bg(gpui::white().opacity(0.12)))
                     .role(Role::Button)
                     .aria_label(self.label("Expand menu"))
                     .tooltip(crate::browser::hint(self.label("Expand menu")))
@@ -676,6 +679,17 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .justify_center()
+                    // The hover fills the pill, not its taller touch target.
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(px(PILL_TRIM))
+                            .bottom(px(PILL_TRIM))
+                            .rounded_full()
+                            .group_hover("expand-menu", |style| style.bg(gpui::white().opacity(0.12))),
+                    )
                     .child(svg().path("ellipsis.svg").size(px(24.)).text_color(gpui::white().opacity(0.7))),
             );
         }

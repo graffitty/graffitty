@@ -197,6 +197,12 @@ fn icon(path: &str, size_pt: f32, stroke: &str, opacity: f32) -> Svg {
 
 // A title press on Linux arms a move; the first motion starts it, so a
 // double click can still maximize.
+/// How far below the tab bar a press still moves the window. A phone's
+/// layout has no bar, and its window does not move.
+fn drag_gap(tab_bar: f32, gap: f32, main_view: bool) -> Option<f32> {
+    (tab_bar > 0. && gap > 0. && main_view).then_some(gap)
+}
+
 thread_local!(static MOVE_ARMED: Cell<bool> = const { Cell::new(false) });
 
 impl Desktop {
@@ -303,6 +309,24 @@ impl Desktop {
             }
         })
         .on_mouse_up(MouseButton::Left, |_, _, _| MOVE_ARMED.set(false))
+    }
+
+    /// The gap between the tab bar and the panels has the bar's color, so it
+    /// moves the window like the bar. Outside Main View, panes can be there.
+    pub(crate) fn gap_drag_area(&self) -> Option<Div> {
+        let height = drag_gap(self.tab_bar_height(), self.docks.gap, self.frames_main())?;
+        let area = self.title_drag_area().block_mouse_except_scroll();
+        // The bar's own presses never get here on macOS: AppKit moves the window.
+        #[cfg(target_os = "macos")]
+        let area = area.on_mouse_down(MouseButton::Left, |e, window, cx| {
+            if e.click_count == 2 {
+                window.titlebar_double_click();
+            } else {
+                window.start_window_move();
+            }
+            cx.stop_propagation();
+        });
+        Some(area.absolute().top_0().left_0().right_0().h(px(height)))
     }
 
     /// Linux client frame: the renderer cuts the windowed frame's corners.
@@ -501,6 +525,20 @@ pub(crate) fn set_folder_service_notifier(callback: impl Fn() + Send + Sync + 's
 #[cfg(test)]
 mod tests {
     use super::{Button::*, button_layout};
+
+    /// Every row between the tab bar and the panels moves the window, for any
+    /// gap the settings allow. Panes can be there outside Main View.
+    #[test]
+    fn the_whole_gap_under_the_tab_bar_moves_the_window_in_main_view() {
+        for gap in 0..=128 {
+            let gap = gap as f32;
+            for bar in [40., 42.] {
+                assert_eq!(super::drag_gap(bar, gap, true).unwrap_or(0.), gap);
+                assert_eq!(super::drag_gap(bar, gap, false), None);
+            }
+            assert_eq!(super::drag_gap(0., gap, true), None, "a phone has no bar");
+        }
+    }
 
     /// Only a free-standing window has edges to resize from. A maximized or
     /// tiled one is square to the screen's edge, a fullscreen one has no frame.

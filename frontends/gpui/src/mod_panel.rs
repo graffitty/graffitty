@@ -551,7 +551,7 @@ where
 
 pub(super) struct DockViewport {
     bounds: Bounds<Pixels>,
-    offsets: std::collections::HashMap<String, f32>,
+    scroll: graffitty_mods::engine::ScrollView,
 }
 
 impl DockViewport {
@@ -559,7 +559,7 @@ impl DockViewport {
         // script_panel lays out against the last measurement. An old
         // compact panel is taller and would clamp the offset too early.
         bounds.set(self.bounds);
-        host.restore_scroll(copy, self.offsets);
+        host.restore_scroll(copy, self.scroll);
     }
 }
 
@@ -568,8 +568,8 @@ impl Panels {
         let Ok(host) = &self.host else { return BTreeMap::new() };
         self.names.iter().zip(&self.copies).enumerate().filter_map(|(i, (name, copy))| {
             dock_index(i)?;
-            let offsets = host.scroll_offsets(*copy.as_ref().ok()?)?;
-            Some((name.clone(), DockViewport { bounds: self.bounds[i].get(), offsets }))
+            let scroll = host.scroll_view(*copy.as_ref().ok()?)?;
+            Some((name.clone(), DockViewport { bounds: self.bounds[i].get(), scroll }))
         }).collect()
     }
 
@@ -4818,11 +4818,15 @@ mod panel_data_tests {
         let key = axis_key("list", false);
         DockViewport {
             bounds: Bounds::new(Default::default(), size(px(280.), px(300.))),
-            offsets: [(key.clone(), 200.)].into(),
+            scroll: {
+                let mut scroll = graffitty_mods::engine::ScrollView::default();
+                scroll.offsets = [(key.clone(), 200.)].into();
+                scroll
+            },
         }.restore(&mut host, copy, &bounds);
         let viewport = bounds.get().size;
         host.frame(copy, (viewport.width.into(), viewport.height.into()), &mut MonospaceMeasure).unwrap();
-        assert_eq!(host.scroll_offsets(copy).unwrap()[&key], 200.);
+        assert_eq!(host.scroll_view(copy).unwrap().offsets[&key], 200.);
     }
     use crate::messages::HISTORY_LIMIT;
 

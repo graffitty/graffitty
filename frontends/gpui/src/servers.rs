@@ -798,10 +798,7 @@ pub(super) fn connections_path() -> Result<PathBuf> {
 fn sign_in_capabilities() -> serde_json::Map<String, Value> {
     let mut options = AttachOptions::default();
     video::configure(&mut options);
-    // Over a network, terminal output waits for the app: a fast program must
-    // not fill the connection and hold up typing, addresses and layout.
-    let features: Vec<_> = crate::osc_clipboard::FEATURES.into_iter().chain([graffitty_client_core::client::SCENE_FLOW]).collect();
-    options.capabilities.insert("features".into(), json!(features));
+    options.capabilities.insert("features".into(), json!(crate::osc_clipboard::FEATURES));
     options.capabilities
 }
 
@@ -1041,6 +1038,12 @@ struct Editor {
     /// The password's eye is open.
     revealed: bool,
     focus: Option<usize>,
+    /// The control under the keyboard, when it is not a field.
+    control: Option<Control>,
+    /// Where that control is, for [`follow_focus`].
+    control_box: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the open stream list is.
+    options_box: Rc<Cell<Bounds<Pixels>>>,
     remember: bool,
     stream: [u32; 3],
     /// The open stream option list.
@@ -1061,7 +1064,45 @@ struct Editor {
     followed: Rc<Cell<Option<(usize, Pixels)>>>,
 }
 
+/// What Tab reaches in the form after its four fields, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Control {
+    Remember,
+    Stream(usize),
+    OpenNew,
+    Save,
+    Back,
+}
+
+impl Control {
+    const ALL: [Self; 7] = [Self::Remember, Self::Stream(0), Self::Stream(1), Self::Stream(2), Self::OpenNew, Self::Save, Self::Back];
+}
+
+/// [`Chooser::card_focus`] for the button below the cards. No server has an empty address.
+const ADD_SERVER: &str = "";
+
 impl Editor {
+    /// Tab and Shift+Tab: the fields, then every control, then around.
+    fn step(&mut self, back: bool, open_new: bool) {
+        let controls: Vec<_> = Control::ALL.into_iter().filter(|c| open_new || *c != Control::OpenNew).collect();
+        let stops: Vec<usize> = (0..self.fields.len() + controls.len()).collect();
+        let current = self.focus.or_else(|| {
+            controls.iter().position(|c| Some(*c) == self.control).map(|i| self.fields.len() + i)
+        });
+        let next = cycle_focus(&stops, current.as_ref(), back).unwrap_or(0);
+        self.focus = (next < self.fields.len()).then_some(next);
+        self.control = next.checked_sub(self.fields.len()).map(|i| controls[i]);
+        // As a tap on a field: the stream list closes.
+        self.choosing = None;
+    }
+
+    /// The arrows on a stream choice, as in a native pop-up button.
+    fn step_stream(&mut self, index: usize, back: bool) {
+        let values = STREAM[index].2;
+        let at = values.iter().position(|v| *v == self.stream[index]).unwrap_or(0);
+        self.stream[index] = values[if back { at.saturating_sub(1) } else { (at + 1).min(values.len() - 1) }];
+    }
+
     /// The password stays in the form when the address changes: the same
     /// computer often gets a new one. The vault holds it only for the old
     /// address, so it counts as unsaved for `url`.
@@ -3165,6 +3206,23 @@ impl Chooser {
         self.connect(entry, url, Some(password), None, in_new_window, window, cx);
     }
 
+    /// What a click on this control of the form does.
+    fn press_control(&mut self, control: Control, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_mut() else { return };
+        match control {
+            Control::Remember => editor.remember = !editor.remember,
+            Control::Stream(index) => {
+                editor.choosing = (editor.choosing != Some(index)).then_some(index);
+                editor.focus = None;
+                editor.control = Some(control);
+            }
+            Control::OpenNew => self.save(true, window, cx),
+            Control::Save => self.save(false, window, cx),
+            Control::Back => self.editor = None,
+        }
+        cx.notify();
+    }
+
     /// DesktopServers._forget: the password, then the saved entry.
     fn forget(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.removing.take() else { return };
@@ -3401,9 +3459,19 @@ impl Chooser {
             cx.notify();
             return;
         }
+        let open_new = !self.is_home();
         if let Some(editor) = self.editor.as_mut() {
             cx.stop_propagation();
             match k.key.as_str() {
+                "enter" | "space" if editor.control.is_some() => {
+                    // A held key must not save, close or flip twice.
+                    if !event.is_held && let Some(control) = editor.control {
+                        self.press_control(control, window, cx);
+                    }
+                }
+                "up" | "down" if let Some(Control::Stream(index)) = editor.control => {
+                    editor.step_stream(index, k.key == "up");
+                }
                 "enter" => {
                     if editor.focus.is_some()
                         && chooser_modal_allows_action(ChooserModalKind::FieldSubmit, &k.key, action)
@@ -3411,12 +3479,7 @@ impl Chooser {
                         self.save(false, window, cx);
                     }
                 }
-                "tab" => {
-                    let step = if k.modifiers.shift { 3 } else { 1 };
-                    editor.focus = Some(editor.focus.map_or(0, |f| (f + step) % 4));
-                    // As a tap on a field: the stream list closes.
-                    editor.choosing = None;
-                }
+                "tab" => editor.step(k.modifiers.shift, open_new),
                 _ => {
                     if let Some(index) = editor.focus {
                         editor.fields[index].key(k, index == 3 && !editor.revealed, cx);
@@ -3540,17 +3603,37 @@ fn darken(color: Hsla, amount: f32) -> Hsla {
 
 /// ServerCard._style_action: distinct hover and press feedback for the card and its menu rows.
 fn card_action(id: impl Into<ElementId>, disabled: bool) -> Stateful<Div> {
+    card_action_tinted(id, disabled, 0xffffff18)
+}
+
+fn card_action_tinted(id: impl Into<ElementId>, disabled: bool, hover: u32) -> Stateful<Div> {
     div()
         .id(id)
         .rounded(px(6.))
-        .when(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(rgba(0xffffff18))).active(|s| s.bg(rgba(0xffffff48))))
+        .when(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(rgba(hover))).active(|s| s.bg(rgba(0xffffff48))))
+}
+
+/// The outline of the control under the keyboard. It lies over the control, so nothing moves.
+fn ring(control: Stateful<Div>, editor: &Editor, id: Control) -> Stateful<Div> {
+    if editor.control != Some(id) {
+        return control;
+    }
+    let place = editor.control_box.clone();
+    control.relative().child(
+        div().absolute().inset_0().rounded(px(8.)).border_2().border_color(rgb(0xc6a0f6))
+            .child(canvas(move |b, _, _| place.set(b), |_, _, _, _| {}).absolute().inset_0()),
+    )
 }
 
 /// ScrollContainer follow_focus: a field that takes focus, or the form
 /// shrinking under the on-screen keyboard, scrolls the focused field into
 /// view. Only on those changes, so the user can still scroll it away.
 fn follow_focus(editor: &Editor, lists: &crate::elastic::Lists) -> impl IntoElement {
-    let focus = editor.focus.map(|index| (index, editor.boxes[index].clone()));
+    // Save and Back stay below the scrolled part.
+    let control = Control::ALL.iter().position(|c| Some(*c) == editor.control && !matches!(c, Control::Save | Control::Back));
+    let list = editor.choosing.map(|index| (editor.fields.len() + Control::ALL.len() + index, editor.options_box.clone()));
+    let focus = list.or_else(|| editor.focus.map(|index| (index, editor.boxes[index].clone())))
+        .or_else(|| control.map(|i| (editor.fields.len() + i, editor.control_box.clone())));
     reveal_focus(lists.get("server-form", false).handle().clone(), focus, editor.followed.clone())
 }
 
@@ -3729,6 +3812,7 @@ impl Chooser {
         let name = format!("{heading}\n{address}\n{status}");
         let more = self.more[index].clone();
         let bounds = self.cards[index].clone();
+        let menu_open = !floating && self.menu == Some(index);
         let row = div()
             .w_full()
             .flex()
@@ -3790,11 +3874,9 @@ impl Chooser {
                     }),
             )
             .child(
-                card_action(("server-more", index), false)
+                card_action_tinted(("server-more", index), false, if menu_open { 0xc6a0f661 } else { 0xffffff18 })
                     .when(!floating && self.focused_card(&entry.url, true), |d| d.border_2().border_color(rgb(0xc6a0f6)))
-                    .when(!floating && self.menu == Some(index), |button| {
-                        button.bg(rgba(0xc6a0f64d)).hover(|s| s.bg(rgba(0xc6a0f661)))
-                    })
+                    .when(menu_open, |button| button.bg(rgba(0xc6a0f64d)))
                     .role(Role::Button)
                     .aria_label(self.label("Server actions", cx))
                     .w(px(44.))
@@ -4326,6 +4408,7 @@ impl Chooser {
                 }
                 stops.push(Stop::Card(entry.url.clone(), true));
             }
+            stops.push(Stop::Card(ADD_SERVER.into(), false));
             let current = self.ssh_focus.take().map(Stop::Answer)
                 .or_else(|| self.card_focus.take().map(|(url, more)| Stop::Card(url, more)));
             self.card_focus = None;
@@ -4334,6 +4417,8 @@ impl Chooser {
                 Some(Stop::Card(url, more)) => self.card_focus = Some((url, more)),
                 None => {}
             }
+        } else if activate && self.focused_card(ADD_SERVER, false) {
+            if !held { self.edit(None, true, cx); }
         } else if activate && let Some((url, more)) = &self.card_focus
             && let Some(index) = self.entries.iter().position(|e| e.url == *url) {
             if !held {
@@ -4795,6 +4880,7 @@ impl Chooser {
                     page_button("add-server", format!("+ {}", self.label("Add server", cx)), false, false)
                         .flex_none()
                         .w_full()
+                        .when(self.focused_card(ADD_SERVER, false), |d| d.border_2().border_color(rgb(0xc6a0f6)))
                         .on_click(cx.listener(|ui, _, _, cx| ui.edit(None, true, cx))),
                 ),
         )
@@ -4870,28 +4956,21 @@ impl Chooser {
                         .when(editor.remember, |d| d.child("✓")),
                 )
                 .child(self.label("Remember password on this device", cx))
-                .on_click(cx.listener(|ui, _, _, cx| {
-                    if let Some(editor) = ui.editor.as_mut() {
-                        editor.remember = !editor.remember;
-                    }
-                    cx.notify();
-                })),
+                .on_click(cx.listener(|ui, _, window, cx| ui.press_control(Control::Remember, window, cx)))
+                .map(|d| ring(d, editor, Control::Remember)),
         );
         for (index, (key, caption, values)) in STREAM.into_iter().enumerate() {
             let value = editor.stream[index];
             let shown = if values.contains(&value) { value } else { 0 };
             body = body.child(self.label(caption, cx)).child(
                 dropdown_button(("server-stream", index), self.label(&stream_title(key, shown), cx))
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        if let Some(editor) = ui.editor.as_mut() {
-                            editor.choosing = if editor.choosing == Some(index) { None } else { Some(index) };
-                            editor.focus = None;
-                        }
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |ui, _, window, cx| ui.press_control(Control::Stream(index), window, cx)))
+                    .map(|d| ring(d, editor, Control::Stream(index))),
             );
             if editor.choosing == Some(index) {
-                let mut list = context_menu::panel(div().id(("server-stream-options", index)).flex().flex_col());
+                let place = editor.options_box.clone();
+                let mut list = context_menu::panel(div().id(("server-stream-options", index)).relative().flex().flex_col())
+                    .child(canvas(move |b, _, _| place.set(b), |_, _, _, _| {}).absolute().inset_0());
                 for &option in values {
                     list = list.child(
                         div()
@@ -4918,13 +4997,11 @@ impl Chooser {
                 body = body.child(list);
             }
         }
-        body = body
-            .when(!editor.status.is_empty(), |d| d.child(div().text_color(rgb(0xffc285)).child(self.label(&editor.status, cx))))
-            .when(!self.is_home(), |d| {
+        body = body.when(!self.is_home(), |d| {
                 d.child(page_button("server-open-new", self.label("Open in new window", cx), false, false).on_click(cx.listener(
-                    |ui, _, window, cx| ui.save(true, window, cx),
-                )))
-            });
+                    |ui, _, window, cx| ui.press_control(Control::OpenNew, window, cx),
+                )).map(|d| ring(d, editor, Control::OpenNew)))
+        });
         let title = if editor.editing.is_some() { "Edit server" } else { "Add server" };
         let safe = if self.is_home() { home_safe_area(window.insets()) } else { gpui::Edges::default() };
         Some(
@@ -4954,6 +5031,10 @@ impl Chooser {
                     // After the fields, so it sees where they are this frame.
                     .child(follow_focus(editor, &self.lists)),
                 )
+                // Below the scrolled part: an answer to Save is always in sight.
+                .when(!editor.status.is_empty(), |d| {
+                    d.child(div().id("server-status").px(px(12.)).pt(px(8.)).text_color(rgb(0xffc285)).child(self.label(&editor.status, cx)))
+                })
                 .child(
                     div()
                         .p(px(12.))
@@ -4962,14 +5043,12 @@ impl Chooser {
                         .child(
                             page_button("server-save", self.label("Save and connect", cx), true, false)
                                 .flex_1()
-                                .on_click(cx.listener(|ui, _, window, cx| ui.save(false, window, cx))),
+                                .on_click(cx.listener(|ui, _, window, cx| ui.press_control(Control::Save, window, cx)))
+                                .map(|d| ring(d, editor, Control::Save)),
                         )
                         .child(page_button("server-back", self.label("Back", cx), false, false).on_click(cx.listener(
-                            |ui, _, _, cx| {
-                                ui.editor = None;
-                                cx.notify();
-                            },
-                        ))),
+                            |ui, _, window, cx| ui.press_control(Control::Back, window, cx),
+                        )).map(|d| ring(d, editor, Control::Back))),
                 ),
         )
     }
@@ -5239,6 +5318,7 @@ impl TextHost for Chooser {
             Typing::Server(index) => {
                 let Some(editor) = self.editor.as_mut() else { return false };
                 editor.focus = Some(*index);
+                editor.control = None;
                 editor.choosing = None;
             }
             Typing::SshAnswer(url) => {
@@ -5256,6 +5336,10 @@ impl EntityInputHandler for Chooser {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     fn native_text_field(&self, _: Bounds<Pixels>, _: &Window, cx: &App) -> Option<gpui::NativeTextField> {
         let target = self.typing_target()?;
+        // iOS keeps a field that scrolled out of view, with its keyboard.
+        #[cfg(target_os = "ios")]
+        let bounds = self.typing_bounds(&target).unwrap_or_default();
+        #[cfg(target_os = "android")]
         let bounds = self.typing_bounds(&target)?;
         let (masked, hint) = match &target {
             Typing::Server(i) => (*i == 3 && !self.editor.as_ref()?.revealed, FIELDS[*i].1),
@@ -6573,7 +6657,44 @@ fn cycle_focus<T: Clone + PartialEq>(items: &[T], selected: Option<&T>, back: bo
 
 #[cfg(test)]
 mod keyboard_tests {
-    use super::cycle_focus;
+    use super::{Control, Editor, STREAM, cycle_focus};
+
+    #[test]
+    fn tab_reaches_every_control_of_the_form_and_returns() {
+        for open_new in [true, false] {
+            let expected = 4 + Control::ALL.len() - usize::from(!open_new);
+            for back in [false, true] {
+                let mut form = Editor { focus: Some(2), ..Default::default() };
+                let mut seen = vec![];
+                for _ in 0..expected {
+                    form.step(back, open_new);
+                    assert!(form.focus.is_some() != form.control.is_some());
+                    assert!(open_new || form.control != Some(Control::OpenNew));
+                    assert!(!seen.contains(&(form.focus, form.control)));
+                    seen.push((form.focus, form.control));
+                }
+                assert_eq!(form.focus, Some(2));
+                form.step(back, open_new);
+                form.step(!back, open_new);
+                assert_eq!(form.focus, Some(2));
+            }
+        }
+    }
+
+    #[test]
+    fn the_arrows_reach_every_stream_choice_and_stop_at_the_ends() {
+        for (index, (_, _, values)) in STREAM.into_iter().enumerate() {
+            let mut form = Editor::default();
+            for want in values.iter().chain([values.last().unwrap()]).skip(1) {
+                form.step_stream(index, false);
+                assert_eq!(form.stream[index], *want);
+            }
+            for want in values.iter().rev().skip(1).chain([&values[0]]) {
+                form.step_stream(index, true);
+                assert_eq!(form.stream[index], *want);
+            }
+        }
+    }
 
     #[test]
     fn server_keyboard_wraps_only_among_enabled_items() {

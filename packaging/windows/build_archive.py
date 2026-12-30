@@ -6,7 +6,7 @@ import argparse
 from pathlib import Path
 import zipfile
 
-from build_installer import ROOT, validate_bundle, write_release_checksum
+from build_installer import ROOT, check_app, validate_bundle, write_release_checksum
 
 ASSET = "graffitty-windows-x64.zip"
 # install.ps1 expects every file under this folder.
@@ -31,6 +31,7 @@ def main() -> None:
     parser.add_argument("--bundle", type=Path, default=ROOT / "dist/windows")
     parser.add_argument("--output", type=Path, default=ROOT / "dist/installers")
     args = parser.parse_args()
+    check_app((args.bundle / "Graffitty.exe").read_bytes())
     archive = build(args.bundle.resolve(), args.output.resolve())
     print(archive)
     print(write_release_checksum(archive))

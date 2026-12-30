@@ -19,6 +19,9 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 #[path = "flat_world_wgpu.rs"]
 mod wgpu_pass;
 
+#[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) use wgpu_pass::sweep_targets;
+
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn clear_wgpu_targets() {
     wgpu_pass::clear_targets();

@@ -586,6 +586,9 @@ pub(super) fn render_stretch_for_tests(source: &metal::TextureRef, commands: &me
 #[path = "dock_slide_wgpu.rs"]
 mod wgpu_render;
 
+#[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) use wgpu_render::sweep_targets;
+
 #[cfg(not(native_metal))]
 pub(crate) fn clear_wgpu_cache() {
     wgpu_render::clear_cache();

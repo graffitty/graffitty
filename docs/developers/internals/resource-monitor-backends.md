@@ -8,7 +8,7 @@ coverage gaps, and sample validity when presenting measurements.
 | Platform | Membership | Memory | CPU |
 | --- | --- | --- | --- |
 | macOS | Sticky PID/start-time descendants | Physical footprint | Self + reaped-child frontier |
-| Linux | Private cgroup v2 | `memory.current`; kernel peak where available | Kernel aggregate |
+| Linux | Process tree, or a private cgroup v2 | PSS, or `memory.current` | Self + reaped children, or the kernel's total |
 | Windows | Job Object per ConPTY | Job committed bytes and lifetime peak | Includes exited descendants |
 
 ### macOS
@@ -24,11 +24,52 @@ close-out, full lifecycle trace, aggregate I/O, or undiscovered-memory bound is 
 
 ### Linux
 
-A `/bin/sh` bootstrap joins the private cgroup before shell exec without changing
-PGIDs. Require delegated CPU/memory controllers; optionally set
-`GRAFFITTY_RESOURCE_CGROUP_PARENT`. Missing delegation reports unavailable without
-blocking terminal use. No root escalation, controller modification, or RSS fallback.
-Remove only empty groups; survivors retain their group.
+The monitor adds up the terminal's process tree from `/proc`. With a cgroup v2
+group per terminal it reads the kernel's totals instead, which costs less and
+misses no process.
+
+| | Process tree (`linux-proc`) | Cgroup (`linux-cgroup-v2`) |
+| --- | --- | --- |
+| Members | Sticky PID/start-time descendants | Everything in the group |
+| CPU | Self + reaped children, in 10 ms ticks | `cpu.stat` |
+| Memory | PSS; private memory where PSS is not readable | `memory.current` |
+
+- All terminals share one process list, at most 400 ms old.
+- Reading PSS walks a process's memory. It takes at most 2% of the time; private
+  memory changes are added in between.
+- A `/bin/sh` bootstrap joins the group before shell exec, without changing PGIDs.
+- Only empty groups are removed; survivors retain their group.
+
+#### Permissions for cgroup v2
+
+The server's user needs:
+
+1. Write access to a delegated cgroup v2 parent (`Delegate=yes` in systemd). No
+   root.
+2. `cpu` and `memory` enabled in the parent's `cgroup.subtree_control`. The
+   parent itself must hold no process.
+3. `GRAFFITTY_RESOURCE_CGROUP_PARENT` set to the parent, unless the server runs
+   in it.
+
+<details markdown="1">
+<summary>Start a server with these permissions</summary>
+
+```sh
+systemd-run --user --scope -p Delegate=yes sh -eu <<'SH'
+parent="/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)"
+mkdir "$parent/launcher"
+printf "%s\n" "$$" > "$parent/launcher/cgroup.procs"
+printf "+cpu +memory\n" > "$parent/cgroup.subtree_control"
+export GRAFFITTY_RESOURCE_CGROUP_PARENT="$parent"
+exec gft server --listen 127.0.0.1:0
+SH
+```
+
+Terminals that are already open keep the process tree. If the controllers are
+missing from the parent's `cgroup.controllers`, the administrator must enable
+them above it.
+
+</details>
 
 ### Windows
 
@@ -63,12 +104,13 @@ surviving descendants, pause/resume/reset/removal, and invalid post-spawn PIDs.
 It does not certify every Windows version or parent-job policy.
 
 Native fixtures also cover nested/parallel CPU, reaped-child conservation,
-setsid/reparenting, PID identity, and memory allocation. Linux parser/build checks
-alone are not PTY runtime acceptance.
+setsid/reparenting, PID identity, and memory allocation. The Linux fixtures run on
+every OS; one test measures a real process tree on Linux.
 
 ## Overhead
 
-Collection runs off the render thread and stops while paused/disabled.
+Collection runs off the render thread and stops while paused/disabled. While no
+client shows measurements, the server samples every ten seconds.
 Only latest inventory is retained. Reproduce the sampler-only macOS comparison:
 
 ```sh

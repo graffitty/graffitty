@@ -39,3 +39,13 @@ glow = ["#0ea5e9", "#7c3aed"]
 title = "Your computers and agents, in your hand"
 text = ""
 glow = ["#7c3aed", "#f97316"]
+
+[youtube-en]  # The YouTube channel banner. `\n` starts its second line.
+title = "Your computers and AI agents,\non one screen"
+text = ""
+glow = ["#7c3aed", "#f97316"]
+
+[youtube-ko]  # The same for Graffitty Korea.
+title = "내 컴퓨터와 AI 에이전트를 한 화면에"
+text = ""
+glow = ["#7c3aed", "#f97316"]

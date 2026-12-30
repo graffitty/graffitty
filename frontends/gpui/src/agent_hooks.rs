@@ -5,7 +5,7 @@ use super::*;
 const AGENTS: [(&str, &str); 2] = [("claude", "Claude Code"), ("codex", "Codex")];
 
 fn integrate(agent: &str, action: &str) -> Result<std::process::Output> {
-    Ok(std::process::Command::new(cli_binary()?).args(["integrate", "agent", agent, action]).output()?)
+    Ok(graffitty_platform::spawn::quiet_command(cli_binary()?).args(["integrate", "agent", agent, action]).output()?)
 }
 
 impl Desktop {

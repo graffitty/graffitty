@@ -4,6 +4,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.0.24] - 2026-12-30
+### :bug: Bug Fixes
+- **windows**: Graffitty opens without a terminal window ([#27](https://github.com/graffitty/graffitty/pull/27)). Closing that window also closed Graffitty.
+- **windows**: the app has its icon again in the Start menu, the taskbar and Explorer.
+- **windows**: the desktop is blurred behind a translucent window again on Windows 11.
+- **windows**: when Graffitty cannot start, a message says why. It closed without a word.
+- **linux**: the Resource Monitor shows each pane's CPU and RAM. They were unavailable on most computers.
+- **agents**: the Agents panel stays filled when you choose an agent in another session. The list emptied and came back.
+- **agents**: the Agents panel keeps the rows you see in place when agents above them change groups.
+- **agents**: folded groups and connected panes in the Agents panel stay folded when you switch servers or restart.
+- **menu**: the highlight of the round **…** button follows its shape.
+- **info**: **Help → Info** shows the Git revision of a release. It said unknown.
+- **terminal**: zooming over Korean and other text from a fallback font no longer fills the memory. It could reach several gigabytes in a day.
+- **tabs**: drag the strip just under the tab bar to move the window, as you can with the bar.
+- **ios**: rename a session in Korean with a hardware keyboard on iPad. Syllables fell apart into letters and the input language did not switch.
+- **ios**: the keyboard stays open when you tap a field that it covers, such as the server address.
+- **servers**: a wrong address or a missing password shows its message next to **Save and connect**. It was below the visible part of the form.
+- **servers**: an opened stream quality list scrolls into view.
+- **servers**: add and edit a server with the keyboard alone. **Tab** reaches every control, **Space** or **Enter** presses it, and the arrows change the stream quality.
+
+### :zap: Performance Improvements
+- **terminals**: typing stays quick while another terminal prints a lot. A key could take over a second to show.
+- **server**: uses about 60% less CPU while terminals print, and while you type.
+- **terminals**: panes that print outside the view no longer redraw the window.
+- **terminals**: scrolling and output take less CPU.
+- **macos**: a still picture is no longer sent to the display again after you scroll or move the pointer.
+- **chromium**: on macOS, a page that does nothing uses less CPU.
+
 ## [v0.0.23] - 2026-12-29
 ### :bug: Bug Fixes
 - **monitors**: a pane moved to another monitor's window leaves the window it came from ([#26](https://github.com/graffitty/graffitty/pull/26)). It was shown in both.

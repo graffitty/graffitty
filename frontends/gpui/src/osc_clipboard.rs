@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// What every server connection advertises (RemoteConnection's auth_start).
-pub(crate) const FEATURES: [&str; 4] = ["bell", "session-switch-v1", "clipboard", "video-datagram-v1"];
+pub(crate) const FEATURES: [&str; 5] = ["bell", "session-switch-v1", "clipboard", "video-datagram-v1", graffitty_client_core::client::SCENE_FLOW];
 /// RemoteClient._flush_clipboard_replies: 48 KiB per message.
 const CHUNK: usize = 48 * 1024;
 /// RemoteClient._clipboard_reply: queued replies past 128 MiB answer EBUSY.

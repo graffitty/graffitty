@@ -1910,6 +1910,13 @@ pub trait PlatformAtlas {
     ) -> Result<Option<AtlasTile>>;
     fn remove(&self, key: &AtlasKey);
 
+    /// Graffitty: call between frames. Drops the glyphs and icons once they
+    /// take too much memory, and returns how often that happened. A window
+    /// repaints fully when the number changed since its last frame.
+    fn trim(&self) -> u64 {
+        0
+    }
+
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
     fn contains(&self, _key: &AtlasKey) -> bool {
         false
@@ -1929,19 +1936,43 @@ pub trait AtlasBackend {
         bytes: &[u8],
     ) -> Result<AtlasTile>;
 
+    /// Images live until their owners remove them. GPU backends give them
+    /// separate pages so a single image cannot pin a page of old emoji.
+    fn insert_image(&mut self, size: Size<DevicePixels>, bytes: &[u8]) -> Result<AtlasTile> {
+        self.insert(AtlasTextureKind::Polychrome, size, bytes)
+    }
+
+    /// Allocated glyph and SVG pages. Headless atlases have no GPU pages.
+    fn repaintable_page_bytes(&self) -> Option<usize> {
+        None
+    }
+
     fn remove(&mut self, tile: AtlasTile);
 }
 
 #[doc(hidden)]
 pub struct AtlasState<Backend> {
     tiles_by_key: FxHashMap<AtlasKey, AtlasTile>,
+    /// Packed bytes for backends without GPU pages.
+    packed_bytes: usize,
+    repaintable_limit: usize,
+    refilling: bool,
+    trims: u64,
     pub backend: Backend,
 }
+
+/// Every text size, such as each step of a zoom, has glyphs of its own.
+const MIN_REPAINTABLE_LIMIT: usize = 64 << 20;
+const REFILL_CAP: usize = 256 << 20;
 
 impl<Backend> AtlasState<Backend> {
     pub fn new(backend: Backend) -> Self {
         Self {
             tiles_by_key: FxHashMap::default(),
+            packed_bytes: 0,
+            repaintable_limit: MIN_REPAINTABLE_LIMIT,
+            refilling: false,
+            trims: 0,
             backend,
         }
     }
@@ -1952,6 +1983,9 @@ impl<Backend> AtlasState<Backend> {
 
     pub fn clear(&mut self, reset_backend: impl FnOnce(&mut Backend)) {
         self.tiles_by_key.clear();
+        self.packed_bytes = 0;
+        self.refilling = false;
+        self.repaintable_limit = MIN_REPAINTABLE_LIMIT;
         reset_backend(&mut self.backend);
     }
 }
@@ -1988,7 +2022,13 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
                         }
                     }
                 }
-                let tile = self.backend.insert(kind, size, &bytes)?;
+                let tile = if matches!(entry.key(), AtlasKey::Image(_)) {
+                    self.backend.insert_image(size, &bytes)?
+                } else {
+                    let tile = self.backend.insert(kind, size, &bytes)?;
+                    self.packed_bytes = self.packed_bytes.saturating_add(bytes.len());
+                    tile
+                };
                 entry.insert(tile);
                 Ok(Some(tile))
             }
@@ -1999,6 +2039,37 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
         if let Some(tile) = self.tiles_by_key.remove(key) {
             self.backend.remove(tile);
         }
+    }
+
+    /// See [`PlatformAtlas::trim`]. Images stay: their owners drop them.
+    pub fn trim(&mut self) -> u64 {
+        let bytes = self.backend.repaintable_page_bytes().unwrap_or(self.packed_bytes);
+        // The first frame after a trim shows what one frame needs. Leave
+        // room for several, or a crowded window would start over every frame.
+        if std::mem::take(&mut self.refilling) {
+            // Cap four-frame headroom at 256 MiB. A very large frame still
+            // needs room for itself and 64 MiB of new pages after a reset.
+            self.repaintable_limit = if bytes <= REFILL_CAP / 4 {
+                MIN_REPAINTABLE_LIMIT.max(bytes * 4)
+            } else {
+                REFILL_CAP.max(bytes.saturating_add(MIN_REPAINTABLE_LIMIT))
+            };
+        }
+        if bytes > self.repaintable_limit {
+            let backend = &mut self.backend;
+            self.tiles_by_key.retain(|key, tile| {
+                let keep = matches!(key, AtlasKey::Image(_));
+                if !keep {
+                    backend.remove(*tile);
+                }
+                keep
+            });
+            self.tiles_by_key.shrink_to_fit();
+            self.packed_bytes = 0;
+            self.refilling = true;
+            self.trims += 1;
+        }
+        self.trims
     }
 }
 
@@ -2053,6 +2124,10 @@ impl PlatformAtlas for HeadlessAtlas {
 
     fn remove(&self, key: &AtlasKey) {
         self.0.lock().remove(key);
+    }
+
+    fn trim(&self) -> u64 {
+        self.0.lock().trim()
     }
 
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]

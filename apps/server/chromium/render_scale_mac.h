@@ -35,6 +35,7 @@ static std::string overrideParams(const WindowView &state, double nudge = 1) {
 }
 
 static void sendOverride(CefRefPtr<CefBrowser> page, const std::string &params, double scale) {
+    noteActivity();
     std::string message = "{\"id\":" + std::to_string(renderScaleMessage) + ",\"method\":\"Emulation." +
         (params.empty() ? "clearDeviceMetricsOverride\",\"params\":{}}" : "setDeviceMetricsOverride\",\"params\":" + params + "}");
     page->GetHost()->SendDevToolsMessage(message.data(), message.size());
@@ -164,6 +165,7 @@ static void settleView(const std::shared_ptr<WindowView> &state) {
     // Retry an unreachable window size only after the window or request changes.
     bool tried = NSEqualSizes(state->fittedPreview, preview) && NSEqualSizes(state->fittedContent, window.contentView.bounds.size);
     if (led && !NSEqualSizes(container, frame) && !tried) {
+        noteActivity();
         fitWindow(window, frame.width, frame.height);
         page = pageView(window, &container);
         bool reached = NSEqualSizes(container, frame);
@@ -220,6 +222,7 @@ static void syncRenderScale() {
                 state->frameWidth == (uint32_t)paint.width && state->frameHeight == (uint32_t)paint.height;
             const double now = NSProcessInfo.processInfo.systemUptime;
             if (!hidden && !current && paint.retries < 6 && now - paint.requestedAt >= 0.08) {
+                noteActivity();
                 paint.requestedAt = now;
                 ++paint.retries;
                 page->GetHost()->Invalidate(PET_VIEW);

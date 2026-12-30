@@ -4157,6 +4157,7 @@ dependencies = [
  "chrono",
  "core-foundation 0.10.0",
  "core-video",
+ "embed-resource",
  "fancy-regex 0.20.1",
  "gpui-mobile",
  "gpui-pre",

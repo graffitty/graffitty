@@ -16,20 +16,28 @@ const STATUS_HISTORY_LIMIT: usize = 20;
 const STOP_TIME_ERROR: &str = "Connection reached its stop time. No messages are queued; clear or change its stop time to resume.";
 /// Undirected closure includes paused/expired links: saved topology stays together.
 pub fn connected_component<'a>(start: &str, edges: impl IntoIterator<Item = &'a Value>) -> HashSet<String> {
-    let edges: Vec<_> = edges.into_iter().collect();
-    let mut keys = HashSet::from([start.to_owned()]);
-    loop {
-        let before = keys.len();
-        for edge in &edges {
-            if let (Some(from), Some(to)) = (edge["from"].as_str(), edge["to"].as_str()) {
-                if keys.contains(from) || keys.contains(to) {
-                    keys.insert(from.into());
-                    keys.insert(to.into());
+    let edges = edges.into_iter();
+    let mut neighbors = HashMap::<&str, Vec<&str>>::with_capacity(edges.size_hint().0);
+    for edge in edges {
+        if let (Some(from), Some(to)) = (edge["from"].as_str(), edge["to"].as_str()) {
+            neighbors.entry(from).or_default().push(to);
+            neighbors.entry(to).or_default().push(from);
+        }
+    }
+    let mut keys = HashSet::with_capacity(neighbors.len());
+    keys.insert(start.to_owned());
+    let mut pending = vec![start];
+    while let Some(key) = pending.pop() {
+        if let Some(adjacent) = neighbors.remove(key) {
+            for next in adjacent {
+                if !keys.contains(next) {
+                    keys.insert(next.to_owned());
+                    pending.push(next);
                 }
             }
         }
-        if keys.len() == before { return keys; }
     }
+    keys
 }
 
 /// Whether a discovery-only Codex poll verified a success after the previous sample.
@@ -1242,14 +1250,14 @@ impl Graph {
         (self.revision, self.notification_revision)
     }
     pub fn dispatch(&mut self, id: u64, method: &str, p: &Value) -> Result<Value> {
-        let result = self.dispatch_inner(id, method, p);
+        let result = self.dispatch_inner(id, method, p, false);
         self.settle_custom_nodes();
         if result.is_ok() && !matches!(method, "agent.seen" | "agent.heartbeat" | "graph.adjacent" | "graph.list" | "graph.queue" | "graph.queue.message" | "graph.read" | "graph.inbox" | "graph.take") {
             self.notification_revision = self.notification_revision.wrapping_add(1);
         }
         result
     }
-    fn dispatch_inner(&mut self, id: u64, method: &str, p: &Value) -> Result<Value> {
+    fn dispatch_inner(&mut self, id: u64, method: &str, p: &Value, staging: bool) -> Result<Value> {
         if serde_json::to_vec(p).map_err(|e| e.to_string())?.len() > 2 * 1024 * 1024 {
             return Err("Graph message exceeds 2 MiB".into());
         }
@@ -1257,7 +1265,7 @@ impl Graph {
         if !self.nodes.contains_key(&key) {
             return Err("Unknown pane".into());
         }
-        self.expire();
+        if !staging { self.expire(); }
         match method {
             "agent.seen" => {
                 #[derive(serde::Deserialize)]
@@ -1709,7 +1717,7 @@ impl Graph {
                 edge["revision"] = retained_revision.unwrap_or_else(|| json!(self.revision));
                 edge["created_revision"] = created_revision.unwrap_or_else(|| json!(self.revision));
                 self.edges.insert(id, edge.clone());
-                self.revoke();
+                if !staging { self.revoke(); }
                 Ok(edge)
             }
             "graph.disconnect" => {
@@ -1921,6 +1929,30 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every pane reachable over connections, in either direction, however
+    /// they are listed. Checked against the plain repeat-until-stable search.
+    #[test]
+    fn connected_component_reaches_exactly_the_linked_panes() {
+        let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut roll = |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x % n };
+        for _ in 0..1000 {
+            let panes = roll(14) + 1;
+            let edges: Vec<_> = (0..roll(18)).map(|_| json!({
+                "from": format!("t{}", roll(panes) + 1), "to": format!("t{}", roll(panes) + 1), "muted": roll(2) == 0,
+            })).collect();
+            let mut wanted = HashSet::from(["t1".to_owned()]);
+            loop {
+                let before = wanted.len();
+                for edge in &edges {
+                    let ends = [string(edge, "from").to_owned(), string(edge, "to").to_owned()];
+                    if ends.iter().any(|end| wanted.contains(end)) { wanted.extend(ends); }
+                }
+                if wanted.len() == before { break; }
+            }
+            assert_eq!(connected_component("t1", &edges), wanted, "{edges:?}");
+        }
+    }
     #[test]
     fn connected_group_follows_both_directions_cycles_and_muted_links() {
         let edges = vec![json!({"from":"t3","to":"t2","muted":true}),

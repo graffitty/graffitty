@@ -51,8 +51,9 @@ pub(super) struct Backend {
     known: HashMap<u32, u64>,
 }
 impl Backend {
-    pub const NAME: &'static str = "darwin-rusage-v4";
-    pub const MEMORY: &'static str = "Physical footprint";
+    pub fn labels(&self) -> (&'static str, &'static str) {
+        ("darwin-rusage-v4", "Physical footprint")
+    }
     pub fn new(pid: u32) -> Result<Self, String> {
         if pid == 0 || pid > i32::MAX as u32 {
             return Err("Invalid PTY child PID".into());

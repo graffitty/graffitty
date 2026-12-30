@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
 import tempfile
 import unittest
 
@@ -42,6 +43,23 @@ class WindowsInstallerTest(unittest.TestCase):
             other, hashlib.sha256(b"updated installer").hexdigest() + "  " + setup.name,
         ])
         self.assertFalse(manifest.with_suffix(".tmp").exists())
+
+    def test_app_needs_an_icon_and_no_console(self):
+        def app(subsystem, resource):
+            data = bytearray(0x400)
+            struct.pack_into("<I", data, 0x3C, 0x40)
+            struct.pack_into("<H12xH", data, 0x46, 1, 240)
+            struct.pack_into("<H", data, 0x58 + 68, subsystem)
+            struct.pack_into("<I", data, 0x58 + 128, 0x1000)
+            struct.pack_into("<4I", data, 0x58 + 240 + 8, 0x100, 0x1000, 0x100, 0x200)
+            struct.pack_into("<2HI", data, 0x200 + 12, 0, 1, resource)
+            return bytes(data)
+
+        installer.check_app(app(2, 14))
+        with self.assertRaisesRegex(ValueError, "console program"):
+            installer.check_app(app(3, 14))
+        with self.assertRaisesRegex(ValueError, "no icon"):
+            installer.check_app(app(2, 24))
 
     def test_release_checksum_creates_manifest(self):
         setup = self.bundle / "Graffitty-1.2.3-windows-x64-setup.exe"

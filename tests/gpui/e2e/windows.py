@@ -105,7 +105,8 @@ def main():
     send(args.host, args.folder)
     # The copy has no Git history to name a version.
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
-    start = f"$env:GRAFFITTY_BUILD_VERSION = '{version}'; Set-Location '{args.folder}/src'; if (Test-Path ../env.ps1) {{ . ../env.ps1 }}\n"
+    revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+    start = f"$env:GRAFFITTY_BUILD_VERSION = '{version}'; $env:GRAFFITTY_BUILD_REVISION = '{revision}'; Set-Location '{args.folder}/src'; if (Test-Path ../env.ps1) {{ . ../env.ps1 }}\n"
     if not args.no_build:
         remote(args.host, start + "uv run --no-project tests/gpui/e2e/build.py; exit $LASTEXITCODE")
     failed = remote(args.host, start + f"uv run tests/gpui/e2e/run.py {' '.join(names)}; exit $LASTEXITCODE", check=False)

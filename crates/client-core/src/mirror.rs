@@ -15,6 +15,7 @@ use graffitty_terminal_core::{
         Terminal,
         render::{CursorVisualStyle, RenderState},
         screen::Screen,
+        style::RgbColor,
         selection::gesture::Gesture,
         terminal::ScrollViewport,
     },
@@ -41,7 +42,17 @@ enum Held {
 /// HELD_LIMIT: past this, held output applies even while frozen.
 const HELD_LIMIT: usize = 64 * 1024 * 1024;
 
+struct LiveFrame {
+    // Resetting an OSC color to an unset default can leave the previous
+    // value in a retained render state even when all rows are rebuilt.
+    colors: [Option<RgbColor>; 3],
+    state: RenderState<'static>,
+    rows: screen::SnapshotRows,
+}
+
 pub struct Mirror {
+    live: Option<LiveFrame>,
+    spare: Option<screen::Frame>,
     // Tracked references must be retired before the VT they belong to.
     pub tools: tools::Controller,
     held: Vec<Held>,
@@ -135,6 +146,7 @@ impl Mirror {
 
     fn apply_scene_now(&mut self, mut commit: crate::scene::Commit) -> Result<bool> {
         let reset = commit.terminal.is_some();
+        self.prepare_update(&commit.update, reset);
         let before = self.vt.active_screen().ok();
         // Let the VT track the visible row while new output advances the live bottom.
         let reading_history = self.scroll > 0.;
@@ -188,6 +200,7 @@ impl Mirror {
             self.vt.scroll_viewport(ScrollViewport::Bottom);
         }
         self.revision = self.revision.wrapping_add(1);
+        self.capture_damage();
         Ok(reset)
     }
     /// Grid size changes this mirror has applied.
@@ -217,6 +230,8 @@ impl Mirror {
     pub fn new(columns: u16, rows: u16, cell: (u32, u32), limits: TerminalLimits) -> Result<Self> {
         let (vt, images, events) = Self::create(columns, rows, cell, limits)?;
         Ok(Self {
+            live: None,
+            spare: None,
             tools: Default::default(),
             held: Vec::new(),
             held_bytes: 0,
@@ -263,6 +278,7 @@ impl Mirror {
     /// may explicitly set scroll to zero for their own checkpoint UX policy.
     /// Callers must reapply their appearance defaults after a successful reset.
     pub fn reset(&mut self, columns: u16, rows: u16, limits: TerminalLimits) -> Result<()> {
+        self.invalidate_frame_cache();
         let (vt, images, events) = Self::create(columns, rows, self.cell, limits)?;
         self.tools.cancel();
         self.held.clear();
@@ -290,6 +306,9 @@ impl Mirror {
     }
 
     pub fn set_cell_size(&mut self, cell: (u32, u32)) -> Result<()> {
+        if cell != self.cell {
+            self.invalidate_frame_cache();
+        }
         self.images.set_cell_size(&mut self.vt, cell)?;
         self.cell = cell;
         self.revision = self.revision.wrapping_add(1);
@@ -313,6 +332,7 @@ impl Mirror {
     }
 
     fn apply_now(&mut self, update: &Update, bytes: &[u8]) -> Result<bool> {
+        self.prepare_update(update, update.reset);
         let before = self.vt.active_screen().ok();
         self.repaint.note_size((self.columns, self.rows), (update.columns, update.rows), &self.vt);
         if update.reset {
@@ -336,7 +356,43 @@ impl Mirror {
         self.exited = update.exited;
         self.repaint.note_output(painted, &self.vt, self.columns, self.rows);
         self.revision = self.revision.wrapping_add(1);
+        self.capture_damage();
         Ok(update.reset)
+    }
+
+    fn prepare_update(&mut self, update: &Update, reset: bool) {
+        if reset || self.scroll != 0. || self.columns != update.columns
+            || self.rows != update.rows || self.exited != update.exited
+        {
+            self.invalidate_frame_cache();
+        }
+    }
+
+    fn live_colors(&self) -> Result<[Option<RgbColor>; 3]> {
+        Ok([self.vt.fg_color()?, self.vt.bg_color()?, self.vt.cursor_color()?])
+    }
+
+    // A selection reader can consume the VT's dirty flags. Transfer them to
+    // our own state before returning to the caller, even for batched writes.
+    fn capture_damage(&mut self) {
+        let Some(mut live) = self.live.take() else { return };
+        if self.live_colors().ok() == Some(live.colors) && live.state.update(&self.vt).is_ok() {
+            self.live = Some(live);
+        } else {
+            self.spare = None;
+        }
+    }
+
+    pub fn invalidate_frame_cache(&mut self) {
+        self.live = None;
+        self.spare = None;
+    }
+
+    /// Donate a uniquely owned frame after the frontend has replaced it.
+    pub fn recycle_frame(&mut self, frame: screen::Frame) {
+        if self.live.is_some() {
+            self.spare = Some(frame);
+        }
     }
 
     /// Encode a mouse event with this pane's persistent encoder so drag and
@@ -361,6 +417,7 @@ impl Mirror {
         &mut self,
         run: impl FnOnce(&mut tools::Controller, &mut Terminal<'static, 'static>) -> Result<T>,
     ) -> Result<T> {
+        self.invalidate_frame_cache();
         let before = self.scroll;
         self.vt.scroll_viewport(ScrollViewport::Delta(-(self.scroll.ceil() as isize)));
         self.tools.viewport_requested = false;
@@ -417,15 +474,26 @@ impl Mirror {
     /// grid that the area's remainder or the scroll translation reveals are
     /// appended (see `extra_rows`).
     pub fn frame_visible(&mut self, font_size: u16, visible_rows: f32) -> Result<(screen::Frame, f32)> {
+        let live = self.live.take();
+        let spare = self.spare.take();
         self.scroll = self.scroll.clamp(0., self.vt.scrollback_rows()? as f32);
         self.vt.scroll_viewport(ScrollViewport::Bottom);
         self.vt
             .scroll_viewport(ScrollViewport::Delta(-(self.scroll.ceil() as isize)));
         let result = (|| {
-            let mut state = RenderState::new()?;
-            let view = state.update(&self.vt)?;
-            let (mut frame, mut decorations) = screen::snapshot_from_view(&self.vt, &view, self.columns, self.rows, self.exited)
-                .map_err(|e| anyhow!(e.to_string()))?;
+            let colors = self.live_colors()?;
+            let live = live.filter(|live| self.scroll == 0. && live.colors == colors);
+            let incremental = live.is_some();
+            let mut live = match live {
+                Some(live) => live,
+                None => LiveFrame { colors, state: RenderState::new()?, rows: Default::default() },
+            };
+            let view = live.state.update(&self.vt)?;
+            let (mut frame, mut decorations) = if incremental {
+                live.rows.snapshot(&self.vt, &view, self.columns, self.rows, self.exited, spare)
+            } else {
+                screen::snapshot_from_view(&self.vt, &view, self.columns, self.rows, self.exited)
+            }.map_err(|e| anyhow!(e.to_string()))?;
             self.logical_cursor = view
                 .cursor_viewport()?
                 .map(|p| [p.x.saturating_sub(u16::from(p.at_wide_tail)), p.y]);
@@ -450,6 +518,10 @@ impl Mirror {
                     }
                 }
             }
+            if self.scroll == 0. {
+                view.clean()?;
+                self.live = Some(live);
+            }
             self.decorations = decorations;
             Ok((frame, fraction))
         })();
@@ -471,6 +543,197 @@ pub fn extra_rows(visible_rows: f32, rows: u16, scroll: f32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unchanged_rows_move_from_the_spare_without_copying_text() {
+        let mut m = Mirror::new(20, 4, (10, 20), Default::default()).unwrap();
+        let update = Update { columns: 20, rows: 4, reset: false, exited: false, limits: Default::default() };
+        m.apply(&update, b"first\r\n\x1b[4msecond\x1b[0m\r\nthird").unwrap();
+        m.frame(16).unwrap();
+        let (mut spare, _) = m.frame(16).unwrap();
+        let text = spare.lines[0][0].2.as_ptr();
+        spare.lines[2][0].2 = "label".into();
+        m.recycle_frame(spare);
+        m.apply(&update, b"\x1b[2;1H\x1b[2K").unwrap();
+        let (next, _) = m.frame(16).unwrap();
+        assert_eq!(text, next.lines[0][0].2.as_ptr());
+        assert!(next.lines[1].is_empty());
+        assert!(m.decorations.is_empty());
+        assert_eq!(next.lines[2][0].2, "t");
+    }
+
+    #[test]
+    fn retained_colors_and_cursor_match_fresh_state_after_each_control() {
+        let mut m = Mirror::new(20, 5, (10, 20), Default::default()).unwrap();
+        let update = Update { columns: 20, rows: 5, reset: false, exited: false, limits: Default::default() };
+        for control in [
+            "abc\x1b[31mred\x1b[0m", "\x1b]10;#123456\x07", "\x1b]11;#654321\x07",
+            "\x1b]110\x07", "\x1b]111\x07", "\x1b]12;#aabbcc\x07", "\x1b]112\x07",
+            "\x1b]4;1;#234567\x07", "\x1b]104;1\x07", "\x1b]4;1;#345678\x07", "\x1b]104\x07",
+            "\x1b[?5h", "\x1b[?5l", "\x1b[1 q", "\x1b[2 q", "\x1b[3 q", "\x1b[4 q",
+            "\x1b[5 q", "\x1b[6 q", "\x1b[?25l", "\x1b[?25h", "\x1b[?12l", "\x1b[?12h",
+        ] {
+            m.apply(&update, control.as_bytes()).unwrap();
+            let (actual, _) = m.frame(18).unwrap();
+            let fresh = screen::snapshot(&m.vt, 20, 5, false).unwrap();
+            assert!(actual == fresh, "control {control:?}");
+            m.recycle_frame(actual);
+        }
+        // No hand-out between the override and reset.
+        m.apply(&update, b"\x1b]10;#fabcde\x07").unwrap();
+        m.apply(&update, b"\x1b]110\x07").unwrap();
+        assert!(m.frame(18).unwrap().0 == screen::snapshot(&m.vt, 20, 5, false).unwrap());
+    }
+
+    #[test]
+    fn incremental_frames_match_fresh_snapshots() {
+        for seed in 1..=8 {
+            for grid in [(16, 6), (48, 12)] {
+                compare_frames(seed * 0x19ab_3571, grid);
+            }
+        }
+    }
+
+    fn compare_frames(mut seed: u32, (columns, rows): (u16, u16)) {
+        use graffitty_terminal_core::{theme, vt::{selection::Selection, terminal::{Point, PointCoordinate}}};
+        let mut m = Mirror::new(columns, rows, (10, 20), Default::default()).unwrap();
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let mut donor = None;
+        for step in 0..400 {
+            let mut update = Update {
+                columns: m.columns, rows: m.rows, exited: false, reset: false, limits: m.limits,
+            };
+            let action = random() % 52;
+            let y = random() % u32::from(m.rows) + 1;
+            let x = random() % u32::from(m.columns) + 1;
+            let write = format!("\x1b[{y};{x}H{step}");
+            let page;
+            let bytes = match action {
+                0 => { update.columns = 12 + (random() % 32) as u16; update.rows = 4 + (random() % 8) as u16; "" }
+                1 => { update.reset = true; "reset" }
+                2 => { update.exited = true; "" }
+                3 => "\x1b[?1049h\x1b[2Jalt",
+                4 => "\x1b[?1049l",
+                5 => "\x1b[4:3;58;5;1;31m한글e\u{301}🐈\x1b[0m",
+                6 => "\x1b[2K",
+                7 => "\x1b[2J",
+                8 => "\x1b]4;1;#0102fa\x07",
+                9 => "\x1b]104\x07",
+                10 => "\x1b[?5h",
+                11 => "\x1b[?5l",
+                12 => "\x1b[?25l\x1b[6 q",
+                13 => "\x1b[?25h\x1b[1 q",
+                14 => "\x1b[999;1H\r\nrow\r\nrow\r\nrow",
+                15 => { m.scroll = 1.25; "" }
+                16 | 17 => { m.scroll = 0.; "" }
+                18 => {
+                    let mut t = theme::defaults(&m.vt).unwrap();
+                    t.foreground[1] = random() as u8;
+                    t.palette[1][0] = random() as u8;
+                    theme::apply(&mut m.vt, &t).unwrap();
+                    ""
+                }
+                19 => {
+                    let cell = |x| m.vt.grid_ref(Point::Screen(PointCoordinate { x, y: 0 })).unwrap();
+                    let sel = Selection::new(cell(0), cell(3), false);
+                    m.vt.set_selection(Some(&sel)).unwrap();
+                    ""
+                }
+                20 => { m.vt.set_selection(None).unwrap(); "" }
+                21 => {
+                    m.with_tool_viewport(|tools, vt| tools.start(vt, "scroll_bottom", "")).unwrap();
+                    ""
+                }
+                22 => "\x1b[7;48;2;0;1;2;53mtest\x1b[0m",
+                23 => "\x1b]2;title\x07\x1b[?2004h",
+                25 => "\x1b[2;1H\x1b[2L",
+                26 => "\x1b[2;1H\x1b[M",
+                27 => "\x1b[2S",
+                28 => "\x1b[T",
+                29 => "\x1b[2;5r\x1b[2;1H\x1bM\x1b[r",
+                30 => "\x1b[2;5r\x1b[5;1H\n\x1b[r",
+                31 => "\x1b[3@",
+                32 => "\x1b[2P",
+                33 => "\x1b[4X",
+                34 => "\x1b[0J",
+                35 => "\x1b[1J",
+                36 => "\x1b[3J",
+                37 => "a\tb\tabcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz",
+                38 => {
+                    page = format!("\x1b[2J\x1b[H{}", vec!["page"; usize::from(m.rows)].join("\r\n"));
+                    &page
+                }
+                39 => { m.set_cell_size((8 + random() % 5, 18 + random() % 5)).unwrap(); "" }
+                40 => {
+                    m.tools.start(&mut m.vt, "copy_mode", "").unwrap();
+                    m.vt.scroll_viewport(ScrollViewport::Bottom);
+                    m.apply(&update, b"held").unwrap();
+                    m.tools.key(&mut m.vt, &serde_json::json!({"action":"key","key":"Escape"})).unwrap();
+                    m.catch_up().unwrap();
+                    ""
+                }
+                41 => "\x1b]10;#112233\x07",
+                42 => "\x1b]11;#445566\x07",
+                43 => "\x1b]12;#abcdef\x07",
+                44 => "\x1b]110\x07",
+                45 => "\x1b]111\x07",
+                46 => "\x1b]112\x07",
+                47 => "\x1b]104;1\x07",
+                _ => &write,
+            };
+            if step % 3 == 0 && !update.reset {
+                m.apply_scene(crate::scene::Commit {
+                    update, revision: step, payload_bytes: bytes.len(), graphics: None,
+                    terminal: None, text: bytes.as_bytes().to_vec(),
+                }).unwrap();
+            } else if action != 24 {
+                m.apply(&update, bytes.as_bytes()).unwrap();
+            }
+            if random() % 4 == 0 {
+                // A second reader consumes VT damage between two batched writes.
+                screen::snapshot(&m.vt, m.columns, m.rows, m.exited).unwrap();
+                m.apply(&Update { columns: m.columns, rows: m.rows, reset: false,
+                    exited: m.exited, limits: m.limits }, b"\x1b[H!").unwrap();
+            }
+            if random() % 3 != 0 && let Some(old) = donor.take() {
+                m.recycle_frame(old);
+            }
+            let height = f32::from(m.rows) + 0.5;
+            let (mut actual, fraction) = m.frame_visible(15, height).unwrap();
+            let cursor = m.logical_cursor;
+            let decorations = m.decorations.clone();
+            let (without_spare, repeated_fraction) = m.frame_visible(15, height).unwrap();
+            assert!(actual == without_spare, "repeat step {step}, action {action}");
+            assert_eq!(fraction, repeated_fraction);
+            assert_eq!(cursor, m.logical_cursor);
+            assert_eq!(decorations, m.decorations);
+
+            // A new state reads the whole grid independently. Restore the
+            // incremental state so the next edit builds on the tested frame.
+            let live = m.live.take();
+            let (fresh, expected_fraction) = m.frame_visible(15, height).unwrap();
+            m.live = live;
+            assert_eq!(fraction, expected_fraction);
+            assert_eq!(cursor, m.logical_cursor, "step {step}");
+            assert_eq!(decorations, m.decorations, "step {step}");
+            if actual != fresh {
+                assert_eq!(serde_json::to_value(&actual).unwrap(), serde_json::to_value(&fresh).unwrap(),
+                    "step {step}, action {action}");
+            }
+            match random() % 5 {
+                0 => actual.lines.clear(),
+                1 => actual.lines[0].push(screen::Cell(0, 1, "label".into(), "".into(), "".into(), 0)),
+                2 => continue,
+                _ => {}
+            }
+            donor = Some(actual);
+        }
+    }
 
     #[test]
     fn fresh_full_screen_snapshot_is_not_evidence_of_new_pty_output() {

@@ -16,6 +16,7 @@ use gpui::{
 pub(crate) struct DirectXAtlas(Mutex<AtlasState<DirectXAtlasTextures>>);
 
 struct DirectXAtlasTextures {
+    repaintable_bytes: usize,
     device: ID3D11Device,
     device_context: ID3D11DeviceContext,
     monochrome_textures: AtlasTextureList<DirectXAtlasTexture>,
@@ -29,12 +30,15 @@ struct DirectXAtlasTexture {
     allocator: BucketedAtlasAllocator,
     texture: ID3D11Texture2D,
     view: [Option<ID3D11ShaderResourceView>; 1],
+    /// Zero for pages reserved for owner-managed images.
+    repaintable_bytes: usize,
     live_atlas_keys: u32,
 }
 
 impl DirectXAtlas {
     pub(crate) fn new(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Self {
         DirectXAtlas(Mutex::new(AtlasState::new(DirectXAtlasTextures {
+            repaintable_bytes: 0,
             device: device.clone(),
             device_context: device_context.clone(),
             monochrome_textures: Default::default(),
@@ -63,6 +67,7 @@ impl DirectXAtlas {
     ) {
         let mut lock = self.0.lock();
         lock.clear(|textures| {
+            textures.repaintable_bytes = 0;
             textures.device = device.clone();
             textures.device_context = device_context.clone();
             textures.monochrome_textures = AtlasTextureList::default();
@@ -86,6 +91,10 @@ impl PlatformAtlas for DirectXAtlas {
     fn remove(&self, key: &AtlasKey) {
         self.0.lock().remove(key);
     }
+
+    fn trim(&self) -> u64 {
+        self.0.lock().trim()
+    }
 }
 
 impl AtlasBackend for DirectXAtlasTextures {
@@ -95,14 +104,15 @@ impl AtlasBackend for DirectXAtlasTextures {
         size: Size<DevicePixels>,
         bytes: &[u8],
     ) -> anyhow::Result<AtlasTile> {
-        let tile = self
-            .allocate(size, kind)
-            .ok_or_else(|| anyhow::anyhow!("failed to allocate"))?;
-        let texture = self
-            .texture(tile.texture_id)
-            .ok_or_else(|| anyhow::anyhow!("allocated tile refers to a missing texture"))?;
-        texture.upload(&self.device_context, tile.bounds, bytes);
-        Ok(tile)
+        self.insert_tile(kind, size, bytes, false)
+    }
+
+    fn insert_image(&mut self, size: Size<DevicePixels>, bytes: &[u8]) -> anyhow::Result<AtlasTile> {
+        self.insert_tile(AtlasTextureKind::Polychrome, size, bytes, true)
+    }
+
+    fn repaintable_page_bytes(&self) -> Option<usize> {
+        Some(self.repaintable_bytes)
     }
 
     fn remove(&mut self, tile: AtlasTile) {
@@ -122,6 +132,7 @@ impl AtlasBackend for DirectXAtlasTextures {
             texture.allocator.deallocate(tile.tile_id.into());
             texture.decrement_ref_count();
             if texture.is_unreferenced() {
+                self.repaintable_bytes -= texture.repaintable_bytes;
                 textures.free_list.push(texture.id.index as usize);
             } else {
                 *texture_slot = Some(texture);
@@ -131,10 +142,28 @@ impl AtlasBackend for DirectXAtlasTextures {
 }
 
 impl DirectXAtlasTextures {
+    fn insert_tile(
+        &mut self,
+        kind: AtlasTextureKind,
+        size: Size<DevicePixels>,
+        bytes: &[u8],
+        image: bool,
+    ) -> anyhow::Result<AtlasTile> {
+        let tile = self
+            .allocate(size, kind, image)
+            .ok_or_else(|| anyhow::anyhow!("failed to allocate"))?;
+        let texture = self
+            .texture(tile.texture_id)
+            .ok_or_else(|| anyhow::anyhow!("allocated tile refers to a missing texture"))?;
+        texture.upload(&self.device_context, tile.bounds, bytes);
+        Ok(tile)
+    }
+
     fn allocate(
         &mut self,
         size: Size<DevicePixels>,
         texture_kind: AtlasTextureKind,
+        image: bool,
     ) -> Option<AtlasTile> {
         {
             let textures = match texture_kind {
@@ -146,13 +175,14 @@ impl DirectXAtlasTextures {
             if let Some(tile) = textures
                 .iter_mut()
                 .rev()
+                .filter(|texture| (texture.repaintable_bytes == 0) == image)
                 .find_map(|texture| texture.allocate(size))
             {
                 return Some(tile);
             }
         }
 
-        let texture = self.push_texture(size, texture_kind)?;
+        let texture = self.push_texture(size, texture_kind, image)?;
         texture.allocate(size)
     }
 
@@ -160,6 +190,7 @@ impl DirectXAtlasTextures {
         &mut self,
         min_size: Size<DevicePixels>,
         kind: AtlasTextureKind,
+        image: bool,
     ) -> Option<&mut DirectXAtlasTexture> {
         const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
             width: DevicePixels(1024),
@@ -230,7 +261,15 @@ impl DirectXAtlasTextures {
                 .ok()?;
             [view]
         };
+        let repaintable_bytes = if image {
+            0
+        } else {
+            let bpp = if kind == AtlasTextureKind::Monochrome { 1 } else { 4 };
+            size.width.0 as usize * size.height.0 as usize * bpp
+        };
+        self.repaintable_bytes += repaintable_bytes;
         let atlas_texture = DirectXAtlasTexture {
+            repaintable_bytes,
             id: AtlasTextureId {
                 index: index.unwrap_or(texture_list.textures.len()) as u32,
                 kind,

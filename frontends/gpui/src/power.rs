@@ -3,7 +3,7 @@
 //! `follow_changes`) every window switches when the source changes.
 use super::*;
 use std::io::BufRead;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -75,8 +75,8 @@ fn initial_source(success: bool, stdout: &[u8], watching: bool) -> Option<bool> 
 pub(super) fn start(cx: &mut App) {
     cx.set_global(Power(None));
     let Ok(cli) = cli_binary() else { return };
-    let probe = Command::new(&cli).arg("--power-state").output().ok();
-    let mut monitor = Command::new(&cli).arg("--power-monitor").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok();
+    let probe = graffitty_platform::spawn::quiet_command(&cli).arg("--power-state").output().ok();
+    let mut monitor = graffitty_platform::spawn::quiet_command(&cli).arg("--power-monitor").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok();
     let pipe = monitor.as_mut().and_then(|child| child.stdout.take());
     cx.set_global(Power(probe.and_then(|out| initial_source(out.status.success(), &out.stdout, pipe.is_some()))));
     let Some(mut child) = monitor else { return };

@@ -593,12 +593,12 @@ fn restoring_scroll_repositions_cached_rows_and_can_return_to_the_top() {
     }]));
     let key = "session-local-$10";
     let (x, y) = point(&frame(&mut mods, a), key);
-    let top = mods.scroll_offsets(b).unwrap();
+    let top = mods.scroll_view(b).unwrap();
     assert_eq!(point(&frame(&mut mods, b), key), (x, y));
     mods.pointer(a, PointerEvent::Wheel { x, y, dx: 0., dy: 80., gesture: None });
     let scrolled = point(&frame(&mut mods, a), key);
     assert!(scrolled.1 < y);
-    mods.restore_scroll(b, mods.scroll_offsets(a).unwrap());
+    mods.restore_scroll(b, mods.scroll_view(a).unwrap());
     assert_eq!(point(&frame(&mut mods, b), key), scrolled);
     mods.restore_scroll(b, top);
     assert_eq!(point(&frame(&mut mods, b), key), (x, y));

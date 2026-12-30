@@ -20,7 +20,6 @@ use anyhow::{Context as _, ensure};
 use graffitty_graph_protocol::Rpc;
 use std::{
     path::Path,
-    process::Command,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -427,7 +426,7 @@ fn cli_status(output: &std::process::Output) -> Result<()> {
 }
 
 fn cli(descriptor: &Path, args: &[&str]) -> Result<Value> {
-    let mut command = Command::new(crate::cli_binary()?);
+    let mut command = graffitty_platform::spawn::quiet_command(crate::cli_binary()?);
     command.env("GRAFFITTY_SERVER_DESCRIPTOR", descriptor);
     let output = command.args(args).output()?;
     cli_status(&output)?;

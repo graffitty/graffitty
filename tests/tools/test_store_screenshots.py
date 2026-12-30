@@ -24,7 +24,7 @@ class StoreScreenshots(unittest.TestCase):
         cls.example = tomllib.loads((FOLDER / "config.example.toml").read_text())["device"]
 
     def test_every_scene_has_a_caption(self):
-        self.assertEqual({*self.compose.ORDER, "large", "feature"}, set(self.captions))
+        self.assertEqual({*self.compose.ORDER, "large", "feature", "youtube-ko", "youtube-en"}, set(self.captions))
 
     def test_a_picture_has_the_size_the_store_wants(self):
         for device in self.example:

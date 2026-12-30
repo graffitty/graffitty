@@ -22,6 +22,15 @@ static void serverReply(NSDictionary *message) {
     NSData *data = [NSJSONSerialization dataWithJSONObject:message options:0 error:nil];
     serverOutput.append((const char *)data.bytes, data.length);
     serverOutput.push_back('\0');
+    // Tab and context callbacks also reply outside the socket read handlers.
+    static bool queued = false;
+    if (!queued) {
+        queued = true;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            queued = false;
+            flushServerOutput();
+        });
+    }
 }
 static void pollServerControl() {
     // AppKit can run a nested event loop while a command executes. Never
@@ -40,6 +49,7 @@ static void pollServerControl() {
             return;
         }
         if (n < 0) break;
+        noteActivity(0.06);
         serverInput.append(buffer, n);
     }
     if (serverInput.size() > playwrightLimit || serverOutput.size() > playwrightLimit ||
@@ -267,10 +277,16 @@ static void pollServerControl() {
         } else playwrightSend(message);
     }
     serverInput.erase(0, offset);
+    flushServerOutput();
+}
+
+static void flushServerOutput() {
+    // Browser.close queues its reply before setting ending. Let it drain.
+    if (serverControl < 0) return;
     while (!serverOutput.empty()) {
         ssize_t n = write(serverControl, serverOutput.data(), serverOutput.size());
-        if (n < 0 && (errno == EAGAIN || errno == EINTR)) break;
-        if (n <= 0) { closeAll(); return; }
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) { noteActivity(); break; }
+        if (n <= 0) { if (!ending) closeAll(); return; }
         serverOutput.erase(0, n);
     }
 }

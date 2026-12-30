@@ -856,7 +856,7 @@ class Test:
 
     @contextmanager
     def hold_load(self, source):
-        """Delay terrain uploads or the first remote tab while other windows still respond."""
+        """Delay terrain uploads, the first remote tab or every new layout while other windows still respond."""
         self.ask("hold-load", source=source, hold=True)
         try:
             yield

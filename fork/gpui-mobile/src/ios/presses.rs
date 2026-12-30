@@ -261,6 +261,7 @@ unsafe fn began(this: *mut AnyObject, presses: *mut AnyObject, event: *mut AnyOb
                         }
                         window.hardware_key_down(keystroke, false);
                         schedule_repeat(this, hardware_keys::REPEAT_DELAY);
+                        if !text_view { window.take_typing_from_metal_view(); }
                     }
                     None => {
                         let _: () = msg_send![pass, addObject: press];

@@ -57,6 +57,9 @@ The other GPUI crates are vendored next to it and patched in the root
   In `fork/gpui-windows` the app starts only on a window station that Windows
   never displays, and skips links, file panels, notifications and saved logins.
   `Window::compose` enters text as an input method does.
+- **Glyph memory:** `PlatformAtlas::trim` drops glyphs and icons between frames
+  once they pass 64 MB, or four times what one frame needs. The window then
+  repaints fully. `TextSystem` caps its glyph bounds too.
 - **Zoomed text:** `fork/gpui-wgpu` sharpens retained text that is drawn
   larger than its raster (`shaders.wgsl`, `shaders_webgl.wgsl`).
 - **Sleeping displays:** `fork/gpui-macos` lists the connected displays while

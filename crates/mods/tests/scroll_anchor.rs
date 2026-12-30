@@ -290,6 +290,42 @@ fn static_panel_and_idle_rerenders_are_unaffected_and_scroll_to_wins() {
     assert_eq!(list_offset(&idle_restored, "list"), 0.0, "idle clamp must not restore like an active drag");
 }
 
+/// Choosing another agent moves the one you leave from Done to Idle.
+#[test]
+fn a_resting_list_keeps_its_rows_when_others_move() {
+    let mut mods = host();
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/gpui/mods/agents");
+    let done = |ids: &[&str]| ids.iter().map(|id| agent_row(id, "Done", "done", "")).collect::<Vec<_>>();
+    let idle: Vec<Value> = (0..40).map(|i| agent_row(&format!("idle-{i}"), "Idle", "idle", "")).collect();
+    let publish = |mods: &mut Mods, first: Vec<Value>, last: &[Value]| {
+        mods.publish("agents", Value::Array(first.into_iter().chain(idle.iter().cloned()).chain(last.iter().cloned()).collect()));
+    };
+    publish(&mut mods, done(&["left", "other"]), &[]);
+    let copy = mods.load(&folder, json!({})).unwrap();
+    let size = (300.0, 300.0);
+    mods.tick(1000.0);
+    layout(&mut mods, copy, size);
+    // At the top, news above shows.
+    publish(&mut mods, done(&["new", "left", "other"]), &[]);
+    assert_eq!(list_offset(&layout(&mut mods, copy, size), "ag-list"), 0.0);
+
+    mods.pointer(copy, PointerEvent::Wheel { x: 50.0, y: 50.0, dx: 0.0, dy: 500.0, gesture: None });
+    let before = layout(&mut mods, copy, size);
+    let row = before.iter().find(|h| h.key.starts_with("ag-idle-") && h.rect.y > 60.0).unwrap().key.clone();
+    let y = row_y(&before, &row);
+    // It leaves from above, then a whole group goes with its header.
+    for first in [done(&["left"]), vec![], done(&["left", "other", "new"])] {
+        publish(&mut mods, first, &[agent_row("away", "Idle", "idle", "")]);
+        assert_eq!(row_y(&layout(&mut mods, copy, size), &row), y);
+    }
+    // Another server's copy takes the view over while the list changes.
+    let next = mods.load(&folder, json!({})).unwrap();
+    layout(&mut mods, next, size);
+    mods.restore_scroll(next, mods.scroll_view(copy).unwrap());
+    publish(&mut mods, done(&["left"]), &[]);
+    assert_eq!(row_y(&layout(&mut mods, next, size), &row), y);
+}
+
 #[test]
 fn transient_shrink_restores_unless_user_scrolls_replacement_rows() {
     let mut mods = host();

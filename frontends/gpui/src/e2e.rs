@@ -35,11 +35,24 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 thread_local! {
     // Hold real work in its queue until the case has switched away.
     pub(crate) static HOLD_FIRST_TAB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The newest layout that arrived while a case holds a session switch.
+    static HOLD_LAYOUT: std::cell::RefCell<Option<Option<Value>>> = const { std::cell::RefCell::new(None) };
+    static RELEASED_LAYOUT: std::cell::Cell<Option<Value>> = const { std::cell::Cell::new(None) };
     pub(crate) static HOLD_TERRAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Slow motion: since when, the animation time then, and its speed.
     static CLOCK: std::cell::Cell<Option<(Instant, Instant, f32)>> = const { std::cell::Cell::new(None) };
     /// What a server says about its computer, by its address.
     static IDENTITIES: std::cell::RefCell<std::collections::BTreeMap<String, Value>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Keeps `layout` while a case holds it; true if it did.
+pub(crate) fn holds_layout(layout: &Value) -> bool {
+    HOLD_LAYOUT.with_borrow_mut(|held| held.as_mut().map(|held| *held = Some(layout.clone())).is_some())
+}
+
+/// The layout a case has let go.
+pub(crate) fn released_layout() -> Option<crate::Event> {
+    RELEASED_LAYOUT.take().map(crate::Event::Topology)
 }
 
 /// A store screenshot shows a Mac, a Windows PC and a Linux computer, and never
@@ -216,6 +229,8 @@ fn handle(body: &Value, cx: &mut App) -> Result<Reply> {
             match body["source"].as_str() {
                 Some("terrain") => HOLD_TERRAIN.set(hold),
                 Some("first-remote-tab") => HOLD_FIRST_TAB.set(hold),
+                Some("layout") if hold => HOLD_LAYOUT.set(Some(None)),
+                Some("layout") => RELEASED_LAYOUT.set(HOLD_LAYOUT.take().flatten()),
                 _ => bail!("unknown load source"),
             }
             cx.refresh_windows();

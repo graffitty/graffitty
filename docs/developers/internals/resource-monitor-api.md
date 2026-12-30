@@ -18,8 +18,8 @@ Read these fields when you present resource measurements. For app controls, see
 | `process_count`, `processes` | Sampled inventory, not a spawn log |
 
 Process rows contain pid/parent_pid/start_identity/name/memory_current.
-Darwin memory is physical footprint. Linux row memory is unavailable (0);
-never sum it to reconstruct cgroup memory.
+Darwin memory is physical footprint. Linux row memory is PSS, or 0 under
+`linux-cgroup-v2`; never sum it to reconstruct cgroup memory.
 
 ### CPU scale
 

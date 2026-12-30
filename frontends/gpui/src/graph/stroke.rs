@@ -567,11 +567,23 @@ mod backend {
     }
 }
 
+#[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) use backend::sweep_targets;
+
 #[cfg(wgpu_renderer)]
 mod backend {
     use super::*;
     use gpui_wgpu::{LayerCommands, wgpu};
     use wgpu::util::DeviceExt;
+
+    thread_local! {
+        static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn sweep_targets(now: std::time::Instant) -> bool {
+        crate::layer_pass_wgpu::sweep_state(&STATE, |state| state.pool.sweep(now))
+    }
 
     struct State {
         device: wgpu::Device,
@@ -654,7 +666,6 @@ mod backend {
         camera: &Camera,
         cover: &CoverUniform,
     ) -> Option<gpui::LayerTexture> {
-        thread_local! { static STATE: RefCell<Option<State>> = const {RefCell::new(None)}; }
         STATE.with_borrow_mut(|slot| {
             let out = encode(slot, cmd.device(), cmd.target_format, strokes, camera, cover, |work| {
                 cmd.queue().submit([work]);

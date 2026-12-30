@@ -152,7 +152,7 @@ fn paint_raw(layers: &[Layer], behind: bool, bounds: Bounds<Pixels>, scale: f32,
 
 #[cfg(not(native_metal))]
 thread_local! {
-    static PLANE_PASS: crate::layer_pass_wgpu::Cache = const { std::cell::RefCell::new(None) };
+    pub(crate) static PLANE_PASS: crate::layer_pass_wgpu::Cache = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(not(native_metal))]

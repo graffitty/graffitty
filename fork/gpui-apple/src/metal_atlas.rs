@@ -20,6 +20,7 @@ impl MetalAtlas {
         supports_shared_storage: bool,
     ) -> Self {
         MetalAtlas(Mutex::new(AtlasState::new(MetalAtlasTextures {
+            repaintable_bytes: 0,
             device,
             supports_shared_storage,
             monochrome_textures: AtlasTextureList::default(),
@@ -40,6 +41,7 @@ impl MetalAtlas {
 }
 
 struct MetalAtlasTextures {
+    repaintable_bytes: usize,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     supports_shared_storage: bool,
     monochrome_textures: AtlasTextureList<MetalAtlasTexture>,
@@ -58,6 +60,10 @@ impl PlatformAtlas for MetalAtlas {
     fn remove(&self, key: &AtlasKey) {
         self.0.lock().remove(key);
     }
+
+    fn trim(&self) -> u64 {
+        self.0.lock().trim()
+    }
 }
 
 impl AtlasBackend for MetalAtlasTextures {
@@ -69,13 +75,15 @@ impl AtlasBackend for MetalAtlasTextures {
         size: Size<DevicePixels>,
         bytes: &[u8],
     ) -> Result<AtlasTile> {
-        let upload = AtlasUpload::new(kind, size, bytes)?;
-        let tile = self.allocate(size, kind)?;
-        let texture = self
-            .texture(tile.texture_id)
-            .context("looking up allocated atlas texture")?;
-        texture.upload(tile.bounds.origin, &upload)?;
-        Ok(tile)
+        self.insert_tile(kind, size, bytes, false)
+    }
+
+    fn insert_image(&mut self, size: Size<DevicePixels>, bytes: &[u8]) -> Result<AtlasTile> {
+        self.insert_tile(AtlasTextureKind::Polychrome, size, bytes, true)
+    }
+
+    fn repaintable_page_bytes(&self) -> Option<usize> {
+        Some(self.repaintable_bytes)
     }
 
     fn remove(&mut self, tile: AtlasTile) {
@@ -99,6 +107,7 @@ impl AtlasBackend for MetalAtlasTextures {
             texture.allocator.deallocate(tile.tile_id.into());
             texture.decrement_ref_count();
             if texture.is_unreferenced() {
+                self.repaintable_bytes -= texture.repaintable_bytes;
                 textures.free_list.push(id.index as usize);
             } else {
                 *texture_slot = Some(texture);
@@ -108,10 +117,27 @@ impl AtlasBackend for MetalAtlasTextures {
 }
 
 impl MetalAtlasTextures {
+    fn insert_tile(
+        &mut self,
+        kind: AtlasTextureKind,
+        size: Size<DevicePixels>,
+        bytes: &[u8],
+        image: bool,
+    ) -> Result<AtlasTile> {
+        let upload = AtlasUpload::new(kind, size, bytes)?;
+        let tile = self.allocate(size, kind, image)?;
+        let texture = self
+            .texture(tile.texture_id)
+            .context("looking up allocated atlas texture")?;
+        texture.upload(tile.bounds.origin, &upload)?;
+        Ok(tile)
+    }
+
     fn allocate(
         &mut self,
         size: Size<DevicePixels>,
         texture_kind: AtlasTextureKind,
+        image: bool,
     ) -> Result<AtlasTile> {
         {
             let textures = match texture_kind {
@@ -123,13 +149,14 @@ impl MetalAtlasTextures {
             if let Some(tile) = textures
                 .iter_mut()
                 .rev()
+                .filter(|texture| (texture.repaintable_bytes == 0) == image)
                 .find_map(|texture| texture.allocate(size))
             {
                 return Ok(tile);
             }
         }
 
-        let texture = self.push_texture(size, texture_kind)?;
+        let texture = self.push_texture(size, texture_kind, image)?;
         texture.allocate(size).context("allocating atlas tile")
     }
 
@@ -137,6 +164,7 @@ impl MetalAtlasTextures {
         &mut self,
         min_size: Size<DevicePixels>,
         kind: AtlasTextureKind,
+        image: bool,
     ) -> Result<&mut MetalAtlasTexture> {
         const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
             width: DevicePixels(1024),
@@ -193,7 +221,15 @@ impl MetalAtlasTextures {
             index
         });
 
+        let repaintable_bytes = if image {
+            0
+        } else {
+            let bpp = if kind == AtlasTextureKind::Monochrome { 1 } else { 4 };
+            size.width.0 as usize * size.height.0 as usize * bpp
+        };
+        self.repaintable_bytes += repaintable_bytes;
         let atlas_texture = MetalAtlasTexture {
+            repaintable_bytes,
             id: AtlasTextureId {
                 index: index as u32,
                 kind,
@@ -220,6 +256,8 @@ struct MetalAtlasTexture {
     id: AtlasTextureId,
     allocator: BucketedAtlasAllocator,
     metal_texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    /// Zero for pages reserved for owner-managed images.
+    repaintable_bytes: usize,
     live_atlas_keys: u32,
 }
 
@@ -502,7 +540,7 @@ mod tests {
         ] {
             let texture = state
                 .backend
-                .push_texture(size(DevicePixels(8), DevicePixels(8)), kind)?;
+                .push_texture(size(DevicePixels(8), DevicePixels(8)), kind, false)?;
             texture.upload(
                 Point::default(),
                 &AtlasUpload::new(

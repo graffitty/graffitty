@@ -21,6 +21,7 @@ Source paths are relative to `frontends/gpui/src`.
 | flat-world/global-camera-windows | `flat_world.rs`, `adaptive.rs` | [global-camera-windows.py](e2e/cases/flat-world/global-camera-windows.py) | Windows and Linux. |
 | flat-world/per-tab-camera-view | `view_state.rs` | [per-tab-camera-view.py](e2e/cases/flat-world/per-tab-camera-view.py) | Windows and Linux. |
 | flat-world/render-on-demand | `main.rs`, `frame_limit.rs` | [render-on-demand.py](e2e/cases/flat-world/render-on-demand.py) | Windows and Linux. |
+| flat-world/zoom-memory | `fork/gpui/src/platform.rs` (`AtlasState::trim`) | [zoom-memory.py](e2e/cases/flat-world/zoom-memory.py) | Windows and Linux. |
 | flat-world/same-tab-sheet | `tab_transition.rs`, `main.rs` | [same-tab-sheet.py](e2e/cases/flat-world/same-tab-sheet.py) | Windows and Linux. |
 | flat-world/scrollbar-interactions | `scroll_bar.rs` | [scrollbar-interactions.py](e2e/cases/flat-world/scrollbar-interactions.py) | Windows and Linux. |
 | flat-world/status-strip-camera-effects | `mod_panel.rs`, `session_transition.rs` | [status-strip-camera-effects.py](e2e/cases/flat-world/status-strip-camera-effects.py) | Windows and Linux. |

@@ -8,6 +8,11 @@ thread_local! {
     static PASS: Cache = const { Cache::new(None) };
 }
 
+#[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) fn sweep_targets(now: std::time::Instant) -> bool {
+    pass::sweep_cache(&PASS, now)
+}
+
 pub fn clear_cache() {
     let unlocked = PASS.with(|cached| cached.try_borrow_mut().is_ok());
     if unlocked {

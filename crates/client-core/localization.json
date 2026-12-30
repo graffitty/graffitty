@@ -858,6 +858,19 @@
       "sv": "Grafiken kunde inte starta",
       "da": "Grafikken kunne ikke startes"
     },
+    "Graffitty could not start": {
+      "en-US": "Graffitty could not start",
+      "fr": "Graffitty n’a pas pu démarrer",
+      "pt-BR": "Não foi possível iniciar o Graffitty",
+      "es": "No se pudo iniciar Graffitty",
+      "it": "Impossibile avviare Graffitty",
+      "ko": "Graffitty를 시작하지 못했습니다",
+      "ja": "Graffitty を起動できませんでした",
+      "de": "Graffitty konnte nicht gestartet werden",
+      "nb": "Graffitty kunne ikke starte",
+      "sv": "Graffitty kunde inte starta",
+      "da": "Graffitty kunne ikke starte"
+    },
     "Diagnostic log": {
       "en-US": "Diagnostic log",
       "fr": "Journal de diagnostic",

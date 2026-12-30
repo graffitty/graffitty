@@ -26,6 +26,9 @@ impl Filter {
         self.mode == 0
     }
     pub fn feed(&mut self, bytes: &[u8]) -> (Vec<u8>, Vec<(usize, Boundary)>) {
+        if self.at_boundary() && !bytes.contains(&27) {
+            return (bytes.to_vec(), Vec::new());
+        }
         let mut out = Vec::new();
         let mut boundaries = Vec::new();
         for (i, &b) in bytes.iter().enumerate() {

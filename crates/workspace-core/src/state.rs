@@ -192,6 +192,18 @@ impl Authority {
 
     /// Session creation, close and regroup are the only way to change membership.
     pub fn reconcile(&mut self, live: &[(u64, Window)]) -> Result<bool> {
+        // Existing panes keep their saved geometry. Skip the copy only when
+        // membership matches exactly and no tab needs normalization.
+        if self.state.active.is_some() && self.state.layout.tabs.values().all(|tab|
+            !tab.windows.is_empty() && tab.gap.is_some() && tab.expanded.is_none())
+        {
+            let mut members: std::collections::HashSet<_> = self.state.layout.tabs.iter()
+                .flat_map(|(&id, tab)| tab.windows.iter().map(move |w| (id, w.key.as_str())))
+                .collect();
+            if members.len() == live.len() && live.iter().all(|(id, w)| members.remove(&(*id, w.key.as_str()))) {
+                return Ok(false);
+            }
+        }
         let mut next = self.state.clone();
         next.reconcile(live);
         next.validate()?;
@@ -362,8 +374,12 @@ impl Authority {
         if (matches!(edit, Edit::Reorder { .. }) || next.order != self.state.order)
             && let Some(subtabs) = &mut next.subtabs
         {
-            subtabs.families.sort_by_key(|row| {
-                next.order.iter().position(|tab| row.contains(&Some(*tab))).unwrap_or(usize::MAX)
+            let mut rank = std::collections::HashMap::with_capacity(next.order.len());
+            for (index, &tab) in next.order.iter().enumerate() {
+                rank.entry(tab).or_insert(index);
+            }
+            subtabs.families.sort_by_cached_key(|row| {
+                row.iter().flatten().filter_map(|tab| rank.get(tab).copied()).min().unwrap_or(usize::MAX)
             });
         }
         for tab in next.layout.tabs.values_mut() { tab.reconcile_expansion(); }
@@ -551,6 +567,90 @@ fn push_history(history: &mut VecDeque<Snapshot>, state: Snapshot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A small repeatable generator: the same cases on every run.
+    fn dice(seed: u64) -> impl FnMut(u64) -> u64 {
+        let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        move |n| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        }
+    }
+
+    /// The shortcut for unchanged panes must answer like the full comparison,
+    /// whatever was opened, closed, moved, reordered or focused before.
+    #[test]
+    fn refresh_shortcut_always_agrees_with_the_full_comparison() {
+        let (mut unchanged, mut changed) = (0, 0);
+        for seed in 0..400 {
+            let mut roll = dice(seed + 1);
+            let mut owner = Authority::default();
+            let mut live: Vec<(u64, Window)> = Vec::new();
+            for step in 0..25 {
+                match roll(6) {
+                    0 | 1 => live.push((roll(6) + 1, Window::new(format!("t{}", seed * 100 + step + 1), [24., 60., 800., 500.]))),
+                    2 if !live.is_empty() => { live.remove(roll(live.len() as u64) as usize); }
+                    3 if !live.is_empty() => {
+                        let at = roll(live.len() as u64) as usize;
+                        live[at].0 = roll(6) + 1;
+                    }
+                    4 if !live.is_empty() => {
+                        let at = roll(live.len() as u64) as usize;
+                        live[at].1.rect[0] += 40.;
+                    }
+                    _ => {
+                        let mut state = owner.snapshot().clone();
+                        if state.order.len() > 1 { state.order.rotate_left(1); }
+                        if let Some(&tab) = state.order.first() {
+                            state.active = Some(tab);
+                            let tab = state.layout.tabs.get_mut(&tab).unwrap();
+                            tab.focused = tab.windows.last().unwrap().key.clone();
+                            tab.expanded = (roll(2) == 0).then(|| tab.focused.clone());
+                        }
+                        let _ = owner.apply(state.revision, Edit::Replace { state });
+                    }
+                }
+                let mut full = owner.snapshot().clone();
+                full.reconcile(&live);
+                let differs = full != *owner.snapshot();
+                assert_eq!(owner.reconcile(&live).unwrap(), differs, "seed {seed}, step {step}");
+                full.revision = owner.snapshot().revision;
+                assert_eq!(full, *owner.snapshot(), "seed {seed}, step {step}");
+                if differs { changed += 1 } else { unchanged += 1 }
+            }
+        }
+        assert!(unchanged > 500 && changed > 500, "{unchanged} unchanged, {changed} changed");
+    }
+
+    /// A family stands where the first of its tabs stands in the tab order.
+    #[test]
+    fn reordered_families_follow_their_first_tab() {
+        for seed in 0..200 {
+            let mut roll = dice(seed + 1);
+            let live: Vec<_> = (1..=12).map(|id| (id, Window::new(format!("t{id}"), [0., 0., 800., 500.]))).collect();
+            let mut owner = Authority::default();
+            owner.reconcile(&live).unwrap();
+            let mut state = owner.snapshot().clone();
+            let mut families: Vec<Vec<Option<u64>>> = Vec::new();
+            for id in 1..=12 {
+                match families.last_mut().filter(|row| row.len() < 3 && roll(2) == 0) {
+                    Some(row) => row.push(Some(id)),
+                    None => families.push(vec![Some(id)]),
+                }
+            }
+            state.subtabs = Some(Subtabs { positions: vec![[0, 0, 100, 100], [100, 0, 100, 100], [200, 0, 100, 100]], families });
+            state.validate().unwrap();
+            owner.state = state;
+            let mut tabs: Vec<u64> = (1..=12).collect();
+            for i in (1..tabs.len()).rev() { tabs.swap(i, roll(i as u64 + 1) as usize); }
+            owner.apply(owner.snapshot().revision, Edit::Reorder { tabs }).unwrap();
+            let state = owner.snapshot();
+            let first = |row: &Vec<Option<u64>>| state.order.iter().position(|tab| row.contains(&Some(*tab))).unwrap();
+            assert!(state.subtabs.as_ref().unwrap().families.is_sorted_by_key(first), "seed {seed}");
+        }
+    }
     fn live(ids: &[u64]) -> Vec<(u64, Window)> {
         ids.iter().map(|id| (1, Window::new(format!("t{id}"), [24., 60., 800., 500.]))).collect()
     }

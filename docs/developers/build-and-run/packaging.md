@@ -37,7 +37,7 @@ Installing and updating read one release listing, served by the website at
 - `<name>` is the file an installer asks for, such as `graffitty-macos-arm64.tar.gz`.
 - `<address>` is exactly where that file is: an https URL. Releases are published on this repository's GitHub releases, so it is `https://github.com/graffitty/graffitty/releases/download/<tag>/<name>`, which the tool fills in.
 
-1. Set `GRAFFITTY_BUILD_VERSION` to the tag without its `v`. For mobile, also set `GRAFFITTY_ANDROID_VERSION_CODE` and `GRAFFITTY_IOS_BUILD_NUMBER` as described in [mobile builds](gpui-mobile.md).
+1. Set `GRAFFITTY_BUILD_VERSION` to the tag without its `v`. Where the source has no Git, also set `GRAFFITTY_BUILD_REVISION` to the full commit id. For mobile, also set `GRAFFITTY_ANDROID_VERSION_CODE` and `GRAFFITTY_IOS_BUILD_NUMBER` as described in [mobile builds](gpui-mobile.md).
 2. Build all archives with that version. Verify each `gft --version` and the app metadata before uploading. A build without an explicit version can include commits since the last tag.
 3. Create the GitHub release tagged `v<version>` on this repository and upload the archives, the APK and the IPA to it. The website cannot hold them: its host limits a file to 25 MiB.
 4. Write the listing entry into the website checkout, then deploy the website:

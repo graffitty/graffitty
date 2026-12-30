@@ -146,20 +146,13 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "linux", ignore = "requires a writable delegated cgroup-v2 parent with CPU/memory controllers")]
     fn chromium_monitor_samples_real_descendants_and_releases_shared_worker_entries() {
-        #[cfg(target_os = "linux")]
-        let boundary = terminal_resource_monitor::linux::Boundary::prepare().unwrap();
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "sleep 30 & wait"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0);
-        // Match the browser launcher: Linux accounting requires a private
-        // boundary inherited by the shell and every descendant before exec.
-        #[cfg(target_os = "linux")]
-        boundary.configure_command(&mut command).unwrap();
         let child = ProcessTree(command.spawn().unwrap());
         let service = Arc::new(terminal_resource_monitor::Service::new().unwrap());
         service.register(1, std::process::id(), Duration::from_secs(1), true);

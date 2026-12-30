@@ -2389,6 +2389,9 @@ mod sheet_filter;
 #[cfg(not(native_metal))]
 mod spark_pass_wgpu;
 
+#[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) use spark_pass_wgpu::sweep_targets;
+
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn clear_wgpu_targets() {
     spark_pass_wgpu::clear_targets();

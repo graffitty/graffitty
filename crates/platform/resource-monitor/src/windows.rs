@@ -115,8 +115,9 @@ pub(super) struct Backend {
     job: Arc<OwnedHandle>,
 }
 impl Backend {
-    pub const NAME: &'static str = "windows-job-object";
-    pub const MEMORY: &'static str = "Job committed memory";
+    pub fn labels(&self) -> (&'static str, &'static str) {
+        ("windows-job-object", "Job committed memory")
+    }
     pub fn new(pid: u32) -> Result<Self, String> {
         let job = registry()
             .lock()

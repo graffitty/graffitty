@@ -115,6 +115,45 @@ use std::{
 use tungstenite::{Message, protocol::WebSocketConfig};
 use graffitty_protocol::VERSION;
 use spawn::Prepare as _;
+
+/// Space out topology snapshots while only terminal traffic changes.
+/// Workers can update foreground apps and agent status without waking us.
+#[derive(Default)]
+struct TopologyPace {
+    panes: [usize; 2],
+    next: Option<Instant>,
+    gap: Duration,
+    compare: bool,
+}
+
+impl TopologyPace {
+    fn activity(&mut self) {
+        self.compare = true;
+        // Recheck next tick too. Earlier clients may have missed this change.
+        self.next = None;
+        self.gap = Duration::ZERO;
+    }
+
+    fn message(&mut self, header: &Value) {
+        // Keys and scene acknowledgements do not change workspace structure.
+        if !matches!(header["type"].as_str(), Some("input" | "scene_ack" | "chromium_ack")) {
+            self.activity();
+        }
+    }
+
+    fn begin(&mut self, now: Instant, panes: [usize; 2]) {
+        if panes != self.panes {
+            self.panes = panes;
+            self.activity();
+        }
+        self.compare = self.next.is_none_or(|at| now >= at);
+        if self.compare {
+            self.next = Some(now + self.gap);
+            self.gap = (self.gap * 2).clamp(Duration::from_millis(8), Duration::from_millis(50));
+        }
+    }
+}
+
 /// The topology a client last received, as `Server::broadcast` compares
 /// each pass with it.
 #[derive(Default)]
@@ -181,7 +220,56 @@ impl SentTopology {
 
 #[cfg(test)]
 mod sent_topology_tests {
-    use super::SentTopology;
+    use super::{TopologyPace, SentTopology};
+
+    #[test]
+    fn terminal_traffic_does_not_restart_topology_checks() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut pace = TopologyPace::default();
+        let mut checks = 0;
+        for tick in 0..125 {
+            pace.begin(start + Duration::from_millis(8 * tick), [40, 0]);
+            for kind in ["input", "scene_ack", "chromium_ack"] {
+                pace.message(&serde_json::json!({"type":kind}));
+            }
+            checks += usize::from(pace.compare);
+        }
+        assert!((18..=25).contains(&checks), "{checks} checks during typing");
+        pace.message(&serde_json::json!({"type":"workspace_edit"}));
+        assert!(pace.compare);
+        pace.begin(start + Duration::from_secs(1), [40, 0]);
+        assert!(pace.compare);
+    }
+
+    #[test]
+    fn quiet_metadata_checks_back_off_and_activity_reaches_earlier_clients() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut pace = TopologyPace::default();
+        let mut checks = 0;
+        for tick in 0..125 {
+            pace.begin(start + Duration::from_millis(8 * tick), [10, 0]);
+            checks += usize::from(pace.compare);
+        }
+        assert!((18..=25).contains(&checks), "{checks} checks in one quiet second");
+        let at = |ms| start + Duration::from_millis(ms);
+        pace.activity();
+        pace.begin(at(1000), [10, 0]);
+        assert!(pace.compare, "wake");
+        pace.begin(at(1008), [10, 0]);
+        assert!(pace.compare, "follow-up pass");
+        pace.begin(at(1016), [10, 0]);
+        pace.begin(at(1024), [10, 0]);
+        assert!(!pace.compare);
+        pace.activity();
+        assert!(pace.compare, "request during this pass");
+        pace.begin(at(1032), [10, 0]);
+        assert!(pace.compare, "earlier clients catch up");
+        pace.begin(at(1040), [10, 0]);
+        pace.begin(at(1041), [10, 1]);
+        assert!(pace.compare, "pane count changed");
+    }
 
     #[test]
     fn a_costly_pass_waits_unless_a_request_or_a_pane_calls_for_one() {
@@ -384,6 +472,7 @@ struct Server {
     epoch: String,
     catalog_revision: u64,
     catalog_snapshot: Value,
+    catalog_due: Option<(Instant, [usize; 3])>,
     activity_clock: graph::ActivityClock,
     graphs: HashMap<String, graph::Graph>,
     /// Each workspace's wire keys when its routes were last pruned.
@@ -584,8 +673,12 @@ impl Server {
         self.remote_listener.is_none() && self.remote_error.is_none()
     }
 
-    fn session_catalog(&mut self) -> Result<Value, Error> {
-        let mut snapshot = json!({
+    fn catalog_counts(&self) -> [usize; 3] {
+        [self.workspaces.len(), self.sessions.len(), self.chromiums.len()]
+    }
+
+    fn refresh_catalog(&mut self, now: Instant) -> Result<(), Error> {
+        let snapshot = json!({
             "type": "session_list",
             "sessions": session_management::descriptions(self),
             "stops_when_empty": self.stops_when_empty(),
@@ -593,10 +686,19 @@ impl Server {
         if self.catalog_snapshot != snapshot {
             self.catalog_revision = self.activity_clock.next();
             self.queue_owner_state()?;
-            self.catalog_snapshot = snapshot.clone();
+            self.catalog_snapshot = snapshot;
         }
+        // Check names and settled titles every 50 ms instead of on every 8 ms wake.
+        self.catalog_due = Some((now + Duration::from_millis(50), self.catalog_counts()));
+        Ok(())
+    }
+
+    fn send_catalog(&self, c: &mut Client) -> Result<(), Error> {
+        let mut snapshot = self.catalog_snapshot.clone();
         snapshot["revision"] = json!(self.catalog_revision);
-        Ok(snapshot)
+        send(c, snapshot)?;
+        c.catalog_revision = self.catalog_revision;
+        Ok(())
     }
 
     fn remote_descriptor(&self) -> Value {
@@ -1066,6 +1168,8 @@ impl Server {
     }
     fn retire_empty_workspaces(&mut self) -> Result<(), Error> {
         if !self.lifecycle_dirty { return Ok(()); }
+        // Publish membership before session_closed, even if a new pane replaces an exit.
+        self.catalog_due = None;
         let empty: Vec<_> = self.workspaces.iter().filter(|name| {
             !self.sessions.values().any(|s| &s.workspace == *name)
                 && !self.chromiums.values().any(|b| &b.workspace == *name)
@@ -1593,6 +1697,12 @@ impl Server {
 
     fn handle(&mut self, c: &mut Client, value: Value, binary: Option<&[u8]>) -> Result<(), Error> {
         let kind = value["type"].as_str().unwrap_or("");
+        if binary.is_none() && !matches!(kind, "input" | "scene_ack") {
+            c.topology.requested();
+            if kind != "chromium_ack" {
+                self.catalog_due = None;
+            }
+        }
         if c.authenticated && matches!(kind, "session_switch" | "terminal_theme")
             && std::env::var_os("GRAFFITTY_TEST_WORKSPACE_ORDER").is_some()
         {
@@ -1676,7 +1786,7 @@ impl Server {
             c.video_rejected.clear();
             c.video_codecs = value.get("chromium_video").map(|caps|
                 caps.as_array().map(|a| a.iter().filter_map(|v| v.as_str().and_then(graffitty_chromium_video::Codec::parse)).collect()).unwrap_or_default());
-            if value["features"].as_array().is_some_and(|a| a.iter().any(|v| v == "scene-flow-v1")) { c.scenes.enable_flow(); }
+            if value["features"].as_array().is_some_and(|a| a.iter().any(|v| v == "scene-flow-v1")) { c.scenes.enable_flow(c.socket.is_local()); }
             c.session_switch = value["features"].as_array().is_some_and(|a| a.iter().any(|v| v == "session-switch-v1"));
             if c.session_switch && !workspace.is_empty() {
                 self.viewer_workspaces.insert(c.frontend_client, key.clone());
@@ -1780,7 +1890,9 @@ impl Server {
         if kind == "resource_subscription" {
             let enabled = value["enabled"].as_bool().ok_or("Expected resource subscription boolean")?;
             if enabled && !c.resources_enabled {
-                c.resources_at = Instant::now() - Duration::from_secs(1);
+                // Unwatched readings are old. Measure again before sending the first.
+                let measure = if self.resources.set_watched(true) { Duration::from_millis(100) } else { Duration::ZERO };
+                c.resources_at = Instant::now() - Duration::from_secs(1) + measure;
             }
             c.resources_enabled = enabled;
             return Ok(());
@@ -2119,9 +2231,8 @@ impl Server {
             if kind == "sync" {
                 // Queue the authoritative workspace membership before this
                 // request's ack, so a resumed frontend can drain stale backlog.
-                let catalog = self.session_catalog()?;
-                send(c, catalog)?;
-                c.catalog_revision = self.catalog_revision;
+                self.refresh_catalog(Instant::now())?;
+                self.send_catalog(c)?;
                 let topology = self.client_topology(&c.workspace, c.frontend_client);
                 send(c, topology)?;
                 return Ok(json!({}));
@@ -2367,7 +2478,25 @@ impl Server {
             ),
         }
     }
-    fn broadcast(&mut self, c: &mut Client) -> Result<(), Error> {
+    fn disconnect_client(&mut self, c: &mut Client, error: Option<Error>) {
+        let reason = error.map(|error| {
+            if c.socket.is_local() {
+                eprintln!("[local] Client disconnected: {error}");
+            } else {
+                eprintln!("[network] Client {} disconnected: {error}", c.frontend_client);
+            }
+            connection::failure_close(c.authenticated, &error.to_string())
+        });
+        self.viewer_workspaces.remove(&c.frontend_client);
+        self.frontend.disconnect(c.frontend_client);
+        for session in self.sessions.values_mut() {
+            session.clipboard.subscribe(c.frontend_client, false);
+        }
+        self.size_claims.release(c.frontend_client);
+        let _ = c.socket.close(reason);
+    }
+
+    fn broadcast(&mut self, c: &mut Client, pass: Instant, pace: &mut TopologyPace) -> Result<(), Error> {
         if !c.authenticated {
             return Ok(());
         }
@@ -2376,10 +2505,12 @@ impl Server {
             send(c, json!({"type":"storage_status","status":self.storage}))?;
             c.storage_status = self.storage;
         }
-        let catalog = self.session_catalog()?;
+        if self.catalog_due.is_none_or(|(due, seen)| pass >= due || seen != self.catalog_counts()) {
+            self.refresh_catalog(pass)?;
+        }
         if c.catalog_revision != self.catalog_revision {
-            send(c, catalog)?;
-            c.catalog_revision = self.catalog_revision;
+            pace.activity();
+            self.send_catalog(c)?;
         }
         let current_workspace = !c.workspace_closed && self.workspace_incarnations.get(&c.workspace) == Some(&c.workspace_incarnation);
         for session in self.sessions.values_mut() {
@@ -2397,6 +2528,7 @@ impl Server {
         for reply in replies { send(c, reply)?; }
         if c.workspace_closed || c.workspace.is_empty() { return Ok(()); }
         if self.workspace_incarnations.get(&c.workspace) != Some(&c.workspace_incarnation) {
+            pace.activity();
             let closed = format!("${}", c.workspace_incarnation);
             c.workspace_closed = c.socket.is_local();
             self.viewer_workspaces.remove(&c.frontend_client);
@@ -2417,13 +2549,14 @@ impl Server {
         // (up to 1000 rows), by the journal's stamp instead.
         let (began, panes) = (Instant::now(), [self.sessions.len(), self.chromiums.len()]);
         let mut topology_changed = false;
-        if c.topology.due(panes, began) {
+        if pace.compare && c.topology.due(panes, began) {
             let mut topology = self.client_topology_with(&c.workspace, c.frontend_client, false);
             let shown_graph = self.graphs.get(&c.workspace);
             let stamp = shown_graph.map(graph::Graph::journal_stamp);
             let now = Instant::now();
             topology_changed = c.topology.changed(&mut topology, stamp, || shown_graph.map_or(Value::Null, |g| g.journal_snapshot()));
             if topology_changed {
+                pace.activity();
                 c.pane_updates.reset(&topology, now);
                 send(c, topology)?;
             } else if let Some(update) = c.pane_updates.delta(&topology, &c.subscribed, now) {
@@ -3022,6 +3155,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
         epoch,
         catalog_revision: 0,
         catalog_snapshot: Value::Null,
+        catalog_due: None,
     };
     owner_state_adopt(&mut server, adopted, previous);
     server.save_owner_state()?;
@@ -3051,6 +3185,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
         descriptor.display()
     );
     let mut agent_watches = Vec::new();
+    let mut pace = TopologyPace::default();
     while running.load(Ordering::Relaxed) && !server.handover {
         if let Some(retry) = &mut startup_bind {
             // Explicit remote access changes clear the startup error, even on disable.
@@ -3148,6 +3283,8 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
             }
         }
         while let Ok(request) = api_rx.try_recv() {
+            server.catalog_due = None;
+            pace.activity();
             if request.value["method"] == "graph.watch" {
                 agent_watch::subscribe(&mut server, &mut agent_watches, request);
                 continue;
@@ -3366,9 +3503,17 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
         agent_watch::flush(&server, &mut agent_watches);
         server.datagrams.sync(server.remote_listener.as_ref());
         server.datagrams.receive(&mut clients);
+        server.resources.set_watched(clients.iter().any(|c| c.authenticated && c.resources_enabled));
         server.system_monitor.set_active(clients.iter().any(|c| c.authenticated && c.system_usage_sent.is_some()));
         let mut datagrams_pending = false;
+        // All viewers share a catalog check until another request can change it.
+        let pass = Instant::now();
+        if server.closing || server.workspaces.is_empty() {
+            pace.activity();
+        }
+        pace.begin(pass, [server.sessions.len(), server.chromiums.len()]);
         clients.retain_mut(|c| {
+            let mut completed = false;
             let result = (|| -> Result<(), Error> {
                 if !c.socket.is_local() && c.network_generation != server.network_generation {
                     return Err("Remote access disabled or changed".into());
@@ -3378,7 +3523,8 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
                         Err(tungstenite::Error::Io(e)) if e.kind()==std::io::ErrorKind::WouldBlock=>return Ok(()),
                         result=>result?,
                     }
-                    return Err("API complete".into());
+                    completed = true;
+                    return Ok(());
                 }
                 if let Some(reply) = &c.api_reply {
                     match reply.try_recv() {
@@ -3418,11 +3564,12 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
                                 c.api_reply=Some(rx);
                                 break;
                             }
-                            if !matches!(value["type"].as_str(), Some("input" | "scene_ack")) { c.topology.requested(); }
+                            pace.message(&value);
                             server.handle(c, value, None)?
                         }
                         Ok(Message::Binary(bytes)) => {
                             let (header, payload) = unpack(&bytes)?;
+                            pace.message(&header);
                             server.handle(c, header, Some(payload))?;
                         }
                         Ok(Message::Close(_)) => return Err("Detached".into()),
@@ -3435,7 +3582,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
                         Err(e) => return Err(e.into()),
                     }
                 }
-                if !c.api_stream { server.broadcast(c)?; }
+                if !c.api_stream { server.broadcast(c, pass, &mut pace)?; }
                 datagrams_pending |= server.datagrams.send(c);
                 match c.socket.flush() {
                     Ok(()) => Ok(()),
@@ -3447,23 +3594,9 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
                     Err(e) => Err(e.into()),
                 }
             })();
-            if let Err(error) = result {
-                if c.socket.is_local() {
-                    eprintln!("[local] Client disconnected: {error}");
-                } else {
-                    // A remote viewer dropped for a full write buffer or a
-                    // protocol error used to vanish silently.
-                    eprintln!("[network] Client {} disconnected: {error}", c.frontend_client);
-                }
-                server.viewer_workspaces.remove(&c.frontend_client);
-                server.frontend.disconnect(c.frontend_client);
-                for session in server.sessions.values_mut() { session.clipboard.subscribe(c.frontend_client, false); }
-                server.size_claims.release(c.frontend_client);
-                let _ = c.socket.close(Some(connection::failure_close(c.authenticated, &error.to_string())));
-                false
-            } else {
-                true
-            }
+            if !completed && result.is_ok() { return true; }
+            server.disconnect_client(c, result.err());
+            false
         });
         automatic_checkpoints.poll(&mut server);
         // Remote-enabled servers remain discoverable with no sessions. A private
@@ -3499,6 +3632,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
                 let left = deadline.saturating_duration_since(Instant::now());
                 timeout = timeout.min(left.as_nanos().div_ceil(1_000_000) as i32);
             }
+            // A PTY wake needs immediate scene delivery, not a topology rebuild.
             wake::wait(descriptors, timeout);
         }
         #[cfg(windows)] {
@@ -4116,6 +4250,7 @@ mod browser_handover_tests {
             epoch: epoch.into(),
             catalog_revision: 0,
             catalog_snapshot: Value::Null,
+            catalog_due: None,
         }
     }
 
@@ -4609,7 +4744,112 @@ mod browser_handover_tests {
     }
 
     #[test]
-    fn scene_ack_releases_flow_credit_after_workspace_closes() {
+    fn completed_api_connection_releases_viewer_and_size_claims() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path(), &dir.path().join("server.json"), "api-close");
+        let (mut client, _peer) = local_client_pair(dir.path(), "api-close", server.network_generation);
+        let id = client.frontend_client;
+        server.viewer_workspaces.insert(id, "main".into());
+        assert!(server.frontend.register("main", id, 1));
+        server.size_claims.claim("main", 1, id);
+        assert!(!server.size_claims.can_resize_pane("main", 1, id + 1));
+
+        server.disconnect_client(&mut client, None);
+        assert!(!server.viewer_workspaces.contains_key(&id));
+        assert!(!server.frontend.has_owner("main"));
+        assert!(server.size_claims.can_resize_pane("main", 1, id + 1));
+    }
+
+    #[test]
+    fn catalog_is_shared_until_the_deadline_or_a_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path(), &dir.path().join("server.json"), "catalog");
+        server.workspaces.insert("first".into());
+        let (mut a, mut peer_a) = local_client_pair(dir.path(), "a", server.network_generation);
+        let (mut b, mut peer_b) = local_client_pair(dir.path(), "b", server.network_generation);
+        let start = Instant::now();
+        let mut pace = TopologyPace::default();
+        server.broadcast(&mut a, start, &mut pace).unwrap();
+        let first = read_json_reply(&mut a, &mut peer_a);
+        assert_eq!(first["type"], "session_list");
+        assert_eq!(first["sessions"].as_array().unwrap().len(), 1);
+
+        // Each description populates this cache, even when the revision stays the same.
+        server.session_name_cache.borrow_mut().clear();
+        server.handle(&mut a, json!({"type":"scene_ack","sequence":1}), None).unwrap();
+        for ms in 0..50 {
+            server.broadcast(&mut b, start + Duration::from_millis(ms), &mut pace).unwrap();
+        }
+        assert!(server.session_name_cache.borrow().is_empty());
+        assert_eq!(read_json_reply(&mut b, &mut peer_b), first);
+
+        server.workspaces.rename("first", Some("updated")).unwrap();
+        let due = start + Duration::from_millis(50);
+        server.broadcast(&mut b, due, &mut pace).unwrap();
+        let changed = read_json_reply(&mut b, &mut peer_b);
+        assert_eq!(changed["sessions"][0]["name"], "updated");
+        assert_ne!(first["revision"], changed["revision"]);
+        server.broadcast(&mut a, due, &mut pace).unwrap();
+        assert_eq!(read_json_reply(&mut a, &mut peer_a), changed);
+
+        server.workspaces.rename("first", Some("requested")).unwrap();
+        server.handle(&mut a, json!({"type":"resource_subscription","enabled":false}), None).unwrap();
+        server.broadcast(&mut a, due, &mut pace).unwrap();
+        let requested = read_json_reply(&mut a, &mut peer_a);
+        assert_eq!(requested["sessions"][0]["name"], "requested");
+
+        server.workspaces.insert("second".into());
+        server.broadcast(&mut a, due, &mut pace).unwrap();
+        let expanded = read_json_reply(&mut a, &mut peer_a);
+        assert_eq!(expanded["sessions"].as_array().unwrap().len(), 2);
+
+        a.workspace = "first".into();
+        a.workspace_incarnation = server.workspaces.info("first").id.0;
+        server.workspace_incarnations.insert(a.workspace.clone(), a.workspace_incarnation);
+        a.topology.compared([0, 0], start, due);
+        server.handle(&mut a, json!({"type":"chromium_ack","session":1,"frame":1}), None).unwrap();
+        assert!(a.topology.due([0, 0], due));
+        assert!(server.catalog_due.is_some());
+
+        server.handle(&mut a, json!({"type":"sync","request":1}), None).unwrap();
+        assert_eq!(read_json_reply(&mut a, &mut peer_a), expanded);
+        assert_eq!(read_json_reply(&mut a, &mut peer_a)["type"], "topology");
+        assert_eq!(read_json_reply(&mut a, &mut peer_a)["type"], "ack");
+    }
+
+    #[test]
+    fn catalog_rename_reaches_an_earlier_viewer_on_the_next_quiet_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path(), &dir.path().join("server.json"), "rename");
+        server.workspaces.insert("first".into());
+        let (mut a, mut peer_a) = local_client_pair(dir.path(), "a", server.network_generation);
+        let (mut b, mut peer_b) = local_client_pair(dir.path(), "b", server.network_generation);
+        let mut pace = TopologyPace::default();
+        let pass = Instant::now();
+        server.broadcast(&mut b, pass, &mut pace).unwrap();
+        let before = read_json_reply(&mut b, &mut peer_b);
+
+        let target = server.workspaces.id("first");
+        server.handle(&mut a, json!({
+            "type":"session_rename", "request":1, "name":target, "new_name":"renamed"
+        }), None).unwrap();
+        assert_eq!(read_json_reply(&mut a, &mut peer_a)["type"], "ack");
+        server.broadcast(&mut a, pass, &mut pace).unwrap();
+        let after = read_json_reply(&mut a, &mut peer_a);
+        assert_ne!(before["revision"], after["revision"]);
+        assert_eq!(after["sessions"][0]["name"], "renamed");
+
+        server.session_name_cache.borrow_mut().clear();
+        let next = pass + Duration::from_millis(8);
+        pace.begin(next, [0, 0]);
+        assert!(pace.compare);
+        server.broadcast(&mut b, next, &mut pace).unwrap();
+        assert_eq!(read_json_reply(&mut b, &mut peer_b), after);
+        assert!(server.session_name_cache.borrow().is_empty());
+    }
+
+    #[test]
+    fn catalog_precedes_session_closed_and_scene_ack_releases_flow_credit() {
         let dir = tempfile::tempdir().unwrap();
         let descriptor = dir.path().join("server.json");
         let mut server = test_server(dir.path(), &descriptor, "scene-ack-epoch");
@@ -4627,7 +4867,7 @@ mod browser_handover_tests {
         let _alive_output = alive_session.scripted_output();
 
         let (mut client, mut peer) = local_client_pair(dir.path(), "scene-ack", server.network_generation);
-        client.scenes.enable_flow();
+        client.scenes.enable_flow(false);
         client.workspace = "closed".into();
         client.workspace_incarnation = closed_id;
         client.subscribed = vec![1];
@@ -4656,10 +4896,19 @@ mod browser_handover_tests {
 
         server.sessions.insert(1, closed_session);
         server.sessions.insert(2, alive_session);
+        let start = Instant::now();
+        server.refresh_catalog(start).unwrap();
+        server.send_catalog(&mut client).unwrap();
+        let before = read_json_reply(&mut client, &mut peer);
+        assert_eq!(before["sessions"].as_array().unwrap().len(), 2);
+
         server.close(1);
         server.retire_empty_workspaces().unwrap();
-        server.broadcast(&mut client).unwrap();
-        let _catalog = read_json_reply(&mut client, &mut peer);
+        server.broadcast(&mut client, start + Duration::from_millis(1), &mut TopologyPace::default()).unwrap();
+        let catalog = read_json_reply(&mut client, &mut peer);
+        assert_eq!(catalog["type"], "session_list");
+        assert_eq!(catalog["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(catalog["sessions"][0]["id"], server.workspaces.id("alive"));
         let closed_msg = read_json_reply(&mut client, &mut peer);
         assert_eq!(closed_msg["type"], "session_closed");
         assert!(client.workspace_closed);

@@ -194,7 +194,7 @@ fn open_hyperlink(ui: &mut Desktop, uri: &str, cx: &mut Context<Desktop>) {
         .filter(|h| !h.is_empty() && (!ui.connection.client.is_remote() || !is_shell(&h[0])) && cfg!(not(any(target_os = "ios", target_os = "android"))));
     if let Some(cmd) = handler {
         let args = cmd.iter().skip(1).map(|a| a.replace("{url}", uri));
-        if let Err(error) = std::process::Command::new(&cmd[0]).args(args).spawn() {
+        if let Err(error) = graffitty_platform::spawn::quiet_command(&cmd[0]).args(args).spawn() {
             ui.messages.warn(format!("Could not open link: {error}"));
         }
     } else {

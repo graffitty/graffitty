@@ -1,3 +1,5 @@
+// A console program would open a terminal window, and end when it closes.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 #[cfg(any(target_os = "ios", target_os = "android", test))]
 mod mobile_import;
 mod adaptive;
@@ -5,6 +7,8 @@ mod backdrop;
 mod background_servers;
 mod elastic;
 mod app_log;
+#[cfg(windows)]
+mod windows_launch;
 #[cfg(any(target_os = "android", test))]
 mod native_placement;
 mod selectable;
@@ -522,6 +526,8 @@ struct Desktop {
     frontend: frontend::Frontend,
     workspace_topology_ready: bool,
     frames: BTreeMap<u64, Rc<Frame>>,
+    /// Terminals wholly outside the last settled workspace view.
+    offscreen_terminals: std::collections::BTreeSet<u64>,
     terminal_decorations: std::collections::HashMap<u64, Rc<graffitty_terminal_core::screen::Decorations>>,
     graphics: graphics::Graphics,
     pending_terminal_assets: BTreeMap<u64, std::collections::BTreeSet<graffitty_protocol::terminal_scene::AssetKey>>,
@@ -769,8 +775,13 @@ impl Desktop {
         let mut chromium_changed = false;
         let mut dirty = std::collections::BTreeSet::new();
         self.bell_flashes.retain(|_, flash| flash.tint().is_some());
-        for event in self.connection.client.poll()? {
+        let events = self.connection.client.poll()?;
+        #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
+        let events = e2e::released_layout().into_iter().chain(events);
+        for event in events {
             match event {
+                #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
+                Event::Topology(v) if e2e::holds_layout(&v) => {}
                 Event::Ready(v) => {
                     #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
                     let v = e2e::staged_identity(v, self.remote_url.as_deref());
@@ -1184,13 +1195,26 @@ impl Desktop {
                         );
                     }
                     let mirror = self.mirrors.get_mut(&id).unwrap();
-                    if mirror.apply_scene(commit)? {
+                    let progress = (mirror.progress.state, mirror.progress.value);
+                    let ready = mirror.drawn_since_resize() && !commit.update.reset;
+                    let reset = mirror.apply_scene(commit)?;
+                    if reset {
                         let theme =
                             terminal::apply_theme(mirror, &self.settings.settings.terminal)?;
                         if schedule_theme(&self.published_themes, &mut self.pending_themes, id, theme) {
                         }
                     }
+                    // Even unseen panes need a fresh frame for the first draw after a move.
                     dirty.insert(id);
+                    if !reset && ready && !changed
+                        && self.offscreen_terminals.contains(&id)
+                        && self.geometry.is_none() && self.dragging_tab.is_none()
+                        && self.arriving.is_none() && self.pending_reveal.is_none()
+                        && !self.background_server && cx.windows().len() == 1
+                        && !scene_needs_redraw(self.pane == Some(id), self.frames.get(&id).map(Rc::as_ref), progress, mirror)
+                    {
+                        continue;
+                    }
                 }
                 Event::Asset { session, pixels } if self.mirrors.contains_key(&session.0) => {
                     self.mirrors
@@ -1321,7 +1345,7 @@ impl Desktop {
             changed = true;
         }
         #[cfg(target_os = "macos")]
-        let terminal_changed = !dirty.is_empty();
+        let terminal_changed = changed && !dirty.is_empty();
         for id in dirty {
             self.refresh(id)?;
         }
@@ -2144,7 +2168,11 @@ impl Desktop {
                 terminal_runs::replace(old, &frame, &cell_decorations);
             }
             self.held_panes.remember_reflow(id, &frame, &cell_decorations, || dock_slide::live_grid(Some(mirror)));
-            self.frames.insert(id, frame.clone());
+            if let Some(previous) = self.frames.insert(id, frame.clone())
+                && let Ok(spare) = Rc::try_unwrap(previous)
+            {
+                mirror.recycle_frame(spare);
+            }
             self.terminal_decorations.insert(id, cell_decorations);
             // An older frame still kept (a held pane) keeps its images.
             self.frame_views.keep_older(id);
@@ -3906,6 +3934,7 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.offscreen_terminals.clear();
         // One time for this frame's fit and dock slide, so the zoom, status
         // strips, graph, panes and docks all show the same moment.
         let frame_time = std::time::Instant::now();
@@ -4052,6 +4081,8 @@ impl Render for Desktop {
         // Images pinned for frames no longer kept go first.
         self.frame_views.prune();
         self.graphics.release_unused(window);
+        #[cfg(all(wgpu_renderer, not(any(target_os = "android", target_os = "ios"))))]
+        layer_pass_wgpu::release_idle_targets(cx);
         self.settle_tab_drag(window, cx);
         let bar = self.tab_bar(window, cx);
         let mut video_viewports = BTreeMap::new();
@@ -4266,6 +4297,13 @@ impl Render for Desktop {
         // this frame's grids; a landed one waiting for its program redraws.
         let held_waits = self.held_panes.advance(self.tab, self.docks.slide.is_some(), frame_time,
             |id| dock_slide::live_grid(self.mirrors.get(&id)));
+        let record_rejects = owner_window && !self.background_server && cx.windows().len() == 1
+            && self.world == framing::World::Flat2D && !layered_transition && !held_waits
+            && !carrying && !typing_animation && !pushing && !wheeling && !shared_move && !gliding
+            && self.fit_motion.is_none() && self.drop_motion.is_none() && self.adaptive.idle()
+            && self.geometry.is_none() && self.dragging_tab.is_none() && self.arriving.is_none()
+            && self.session_switching.is_none() && self.session_flight.is_none()
+            && self.docks.slide.is_none() && self.tile_slide.is_none() && !self.expansion.animating();
         if held_waits {
             window.request_animation_frame();
         }
@@ -4816,7 +4854,23 @@ impl Render for Desktop {
                 } else { [w, h] };
                 // Metal rasterizes the panel on the CPU; wgpu draws it as one quad.
                 let panel = (filter_panels || WGPU_RENDERER).then(|| panel_surface(visual, pane_borders(tiled, rect), factor));
-                let Some(projection) = camera.project(rect, [visual[0], visual[1]], factor) else {
+                let projection = camera.project(rect, [visual[0], visual[1]], factor);
+                // The camera keeps a margin for decorations. Terminal ink is clipped
+                // to the pane, even beneath translucent docks. Keep filtered layers live.
+                if record_rejects && old.is_none() && id < pane_id::CHROMIUM_BASE
+                    && self.held_panes.shown(id).is_none() && self.expansion.held(id).is_none()
+                    && projection.is_none_or(|p| {
+                        !workspace_scaled_now && expanded.is_none() && !typing_depth && camera.viewport.is_some()
+                            && outside_workspace(
+                                [p.offset[0] + (x - area[0]) * p.scale, p.offset[1] + (y - area[1]) * p.scale,
+                                 shown_w * p.scale, shown_h * p.scale],
+                                [viewport.width.into(), f32::from(viewport.height) - self.chrome_height()],
+                            )
+                    })
+                {
+                    self.offscreen_terminals.insert(id);
+                }
+                let Some(projection) = projection else {
                     // Omitting a subscribed viewport requests full quality. Keep
                     // the pause timer running even after camera culling.
                     if old.is_none() && id >= pane_id::CHROMIUM_BASE {
@@ -5709,7 +5763,9 @@ impl Render for Desktop {
             .when(scenery_outside_workspace && !full_window_scenery, |d| d.bg(self.world_background()))
             .children(body_landscape)
             // The world fills its dock gaps with its backdrop; mid-slide they keep only that.
-            .child(dock_slide::scaled(workspace_shown, scaled_backdrop, workspace));
+            .child(dock_slide::scaled(workspace_shown, scaled_backdrop, workspace))
+            // Under the docks and menus, so what they show there keeps its clicks.
+            .children(self.gap_drag_area());
         let (insets, travel) = match visual {
             // A sidebar folds in place: the bands and status line span
             // between the edges on screen; nothing slides off.
@@ -6092,6 +6148,19 @@ fn application() -> Application {
 }
 
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    windows_launch::start(std::env::args().any(|arg| arg == "--check-config"));
+    let result = launch_app();
+    #[cfg(windows)]
+    if let Err(error) = &result {
+        eprintln!("Error: {error:?}");
+        windows_launch::explain(&format!("{error:#}"));
+        app_log::exit(1);
+    }
+    result
+}
+
+fn launch_app() -> Result<()> {
     #[cfg(all(any(target_os = "macos", windows), feature = "e2e"))]
     e2e::install();
     #[cfg(all(target_os = "macos", feature = "terminal-bench"))]
@@ -6115,6 +6184,8 @@ fn main() -> Result<()> {
         Ok(configuration) => configuration,
         Err(error) => {
             eprintln!("Configuration error: {error}");
+            #[cfg(windows)]
+            windows_launch::explain(&format!("Configuration error: {error}"));
             app_log::exit(2);
         }
     };
@@ -6132,6 +6203,8 @@ fn main() -> Result<()> {
         Ok(plan) => plan,
         Err(error) => {
             eprintln!("{error}");
+            #[cfg(windows)]
+            windows_launch::explain(&error.to_string());
             app_log::exit(1);
         }
     };
@@ -6156,7 +6229,7 @@ fn main() -> Result<()> {
     // Later windows start from the configuration and apply their own flags.
     let app_settings = configured;
     #[cfg(target_os = "windows")]
-    let startup_failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let startup_failed = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
     #[cfg(target_os = "windows")]
     let launch_failed = startup_failed.clone();
     let app = application().with_assets(dock::Icons);
@@ -6173,7 +6246,7 @@ fn main() -> Result<()> {
             app_socket::release();
             eprintln!("{message}");
             let _ = std::io::Write::flush(&mut std::io::stderr());
-            launch_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = launch_failed.set(message.to_owned());
             cx.quit();
         };
         #[cfg(target_os = "windows")]
@@ -6352,7 +6425,8 @@ fn main() -> Result<()> {
         cx.activate(true);
     });
     #[cfg(target_os = "windows")]
-    if startup_failed.load(std::sync::atomic::Ordering::Relaxed) {
+    if let Some(reason) = startup_failed.get() {
+        windows_launch::explain(reason);
         app_log::exit(1);
     }
     Ok(())
@@ -7993,6 +8067,7 @@ fn desktop_window(
                     frontend: Default::default(),
                     workspace_topology_ready: false,
                     frames: Default::default(),
+                    offscreen_terminals: Default::default(),
                     terminal_decorations: Default::default(),
                     graphics: Default::default(),
                     pending_terminal_assets: Default::default(),
@@ -8887,6 +8962,20 @@ fn reveal_needs_main_sync(
     owner_window && !server_lost && !was_frames_main && frames_main
 }
 
+/// Workspace coordinates start below the tab bar. Keep panes touching an edge live.
+fn outside_workspace([x, y, w, h]: [f32; 4], [width, height]: [f32; 2]) -> bool {
+    x + w < 0. || y + h < 0. || x > width || y > height
+}
+
+/// An off-screen terminal can still change the tab strip or need a focus or resize tick.
+fn scene_needs_redraw(focused: bool, previous: Option<&Frame>, progress: (u8, i16), mirror: &Mirror) -> bool {
+    let Some(frame) = previous else { return true };
+    focused || mirror.tools.active() || !mirror.drawn_since_resize()
+        || progress != (mirror.progress.state, mirror.progress.value)
+        || (frame.columns, frame.rows, frame.exited) != (mirror.columns, mirror.rows, mirror.exited)
+        || mirror.vt.title().unwrap_or(b"") != frame.title.as_bytes()
+}
+
 #[cfg(test)]
 mod workspace_edit_tests {
     use super::{
@@ -8896,6 +8985,35 @@ mod workspace_edit_tests {
         windows_noninteractive_error, workspace_media_ready,
     };
     use std::collections::BTreeSet;
+
+    #[test]
+    fn offscreen_requires_a_gap_on_at_least_one_edge() {
+        for gap in [1., 0., -1.] {
+            for (x, y) in [(-20. - gap, 0.), (100. + gap, 0.), (0., -10. - gap), (0., 80. + gap)] {
+                assert_eq!(super::outside_workspace([x, y, 20., 10.], [100., 80.]), gap > 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn offscreen_scene_still_redraws_for_shared_state() {
+        let mut mirror = super::Mirror::new(80, 24, (10, 20), Default::default()).unwrap();
+        let (mut frame, _) = mirror.frame_visible(14, 24.).unwrap();
+        let progress = (mirror.progress.state, mirror.progress.value);
+        let redraw = |focused, previous| super::scene_needs_redraw(focused, previous, progress, &mirror);
+        assert!(redraw(false, None));
+        assert!(redraw(true, Some(&frame)));
+        assert!(!redraw(false, Some(&frame)));
+        assert!(super::scene_needs_redraw(false, Some(&frame), (1, 50), &mirror));
+        mirror.tools.start(&mut mirror.vt, "copy_mode", "").unwrap();
+        assert!(super::scene_needs_redraw(false, Some(&frame), progress, &mirror));
+        mirror.tools.cancel();
+        frame.columns += 1;
+        assert!(super::scene_needs_redraw(false, Some(&frame), progress, &mirror));
+        frame.columns -= 1;
+        frame.title.push('x');
+        assert!(super::scene_needs_redraw(false, Some(&frame), progress, &mirror));
+    }
 
     #[test]
     fn themes_skip_unstreamed_panes_and_drop_closed_ones() {
