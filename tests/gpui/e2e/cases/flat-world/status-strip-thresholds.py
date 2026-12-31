@@ -89,7 +89,7 @@ def play(t):
             t.click(spot)
             t.settle()
             t.check(t.tab_panes() == [pane], f"{height}: a click where an icon was opens nothing")
-        t.check((pane in look(t)) == (height < 24), f"{height}: the status strip has its own limit")
+        t.check(pane in look(t), f"{height}: the status strip shows in the room beside the pane")
         if height in (45, 14.9, 8):
             t.shot(f"zoom-{height}")
 

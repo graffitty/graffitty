@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.0.25] - 2026-12-31
 ### :bug: Bug Fixes
+- **panes**: a pane's status strip (title, CPU, memory and agent) shows at any zoom when there is room beside the pane ([#28](https://github.com/graffitty/graffitty/pull/28)). It used to hide above 80%.
+- **panes**: with adaptive zoom, closing a terminal zooms out smoothly when a rule ends typing effects in the next pane's app ([#28](https://github.com/graffitty/graffitty/pull/28)). The view used to jump.
 - **windows**: a panel in a window of its own no longer has white marks at its four corners ([#28](https://github.com/graffitty/graffitty/pull/28)).
 - **sessions**: dragging the Sessions panel out and back in one go no longer folds a computer's session list ([#28](https://github.com/graffitty/graffitty/pull/28)).
 

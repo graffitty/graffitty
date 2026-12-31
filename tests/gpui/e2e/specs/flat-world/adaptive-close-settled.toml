@@ -1,0 +1,10 @@
+name = "adaptive-close-settled"
+instructions = "adaptive-close-settled.md"
+goal = "Zoom out smoothly when closing a terminal focuses an app whose rule settles typing effects"
+verify = "visual_continuity"
+tool_budget = 80
+turn_timeout_seconds = 240
+
+[[stages]]
+name = "Close a zoomed terminal beside a settled app"
+tools = []

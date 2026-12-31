@@ -5668,13 +5668,16 @@ impl Render for Desktop {
         // inside `world.present` / `warp_canvas` (WorkspaceView: `canvas_root`).
         world = world.child(self.direct_touch_layer(cx));
         let strip_area = live_area;
-        let want = strip_area.is_some_and(|area| pane_header::show_status_strip(self.deliberate_scale(window, area)))
+        let enabled = strip_area.is_some()
             && self
                 .settings
                 .mods
                 .get("pane-strip")
                 .is_some_and(|s| s.enabled != Some(false));
-        self.strips_want_samples = want;
+        // Ask for CPU and memory only while a strip shows them. A moving view
+        // can hide its strips for a moment, so only a settled one stops asking.
+        let moving = layered_transition || self.glide.is_some() || self.fit_motion.is_some();
+        self.strips_want_samples = enabled && (!strips.is_empty() || (moving && self.strips_want_samples));
         self.sync_resource_subscription(cx);
         if !layered_transition
             && let (Some(area), Some(proj)) = (strip_area, live_projection)

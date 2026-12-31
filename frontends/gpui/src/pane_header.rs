@@ -110,10 +110,6 @@ impl TitleInk {
     }
 }
 
-pub(super) fn show_status_strip(scale: f32) -> bool {
-    HEIGHT * scale < 24.
-}
-
 /// The pane title scale (`title_navigation_scale`): the title is drawn at
 /// `1 / navigation_zoom` on a canvas shown at `navigation_zoom`, so on
 /// screen it keeps one size whatever the camera or the main area's fit, and

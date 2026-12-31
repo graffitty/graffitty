@@ -4338,11 +4338,6 @@ impl Desktop {
             return Vec::new();
         }
         let deliberate_proj = self.deliberate_projection(win, area);
-        if self.fit_motion.is_none() && !pane_header::show_status_strip(deliberate_proj.0) {
-            strip_fade.set(0.);
-            last_strips.clear();
-            return Vec::new();
-        }
         let vp_w = f32::from(win.viewport_size().width);
         let vp_h = f32::from(win.viewport_size().height) - self.chrome_height();
         let bounds = [
@@ -4396,9 +4391,6 @@ impl Desktop {
                         prior: &BTreeMap<String, ([f32; 4], [f32; 4])>|
          -> (BTreeMap<String, [f32; 4]>, BTreeMap<String, ([f32; 4], [f32; 4])>) {
             let mut updated = prior.clone();
-            if !pane_header::show_status_strip(proj.0) {
-                return (BTreeMap::new(), updated);
-            }
             let exposed = exposed_headers.get_or_init(|| {
                 if live {
                     return self.pane_scene.frame.stack().exposed_headers(pane_header::HEIGHT)
@@ -4493,7 +4485,7 @@ impl Desktop {
                                 && r[1] + r[3] > owner[1])
                     });
                     let from = from.or_else(|| {
-                        if same_fit || !pane_header::show_status_strip(start_proj.0) {
+                        if same_fit {
                             return None;
                         }
                         let (start_placed, _) = solve_at(start_proj, placements);

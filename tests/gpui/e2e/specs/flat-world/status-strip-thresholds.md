@@ -14,7 +14,7 @@ rendered text. There must be no font-size switch at any zoom threshold.
    truncate to fit; they do not shrink their font to fit.
 4. The first terminal row stays unobstructed, and the PTY grid does not resize.
 5. Only the right-side action icons disappear below 50%. Their invisible buttons
-   must not intercept clicks. StatusStrip uses its separate, earlier threshold.
+   must not intercept clicks. StatusStrip shows at any zoom when it has room.
 6. Dragging the title, opening its right-click menu, and double-clicking Fit to
    Pane must continue to work at every zoom level.
 

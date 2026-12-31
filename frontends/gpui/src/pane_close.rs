@@ -94,7 +94,7 @@ impl Desktop {
             return;
         };
         self.magnet.release();
-        let continuous = self.follow_close();
+        let continuous = self.keeps_camera_on_close();
         if !origin.overview {
             let grown = [area[0] - 1., area[1] - 1., area[2] + 2., area[3] + 2.];
             // Staying in Main View keeps its camera, typing zoom included.
