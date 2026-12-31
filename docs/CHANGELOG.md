@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.0.25] - 2026-12-31
+### :bug: Bug Fixes
+- **windows**: a panel in a window of its own no longer has white marks at its four corners ([#28](https://github.com/graffitty/graffitty/pull/28)).
+- **sessions**: dragging the Sessions panel out and back in one go no longer folds a computer's session list ([#28](https://github.com/graffitty/graffitty/pull/28)).
+
 ## [v0.0.24] - 2026-12-30
 ### :bug: Bug Fixes
 - **windows**: Graffitty opens without a terminal window ([#27](https://github.com/graffitty/graffitty/pull/27)). Closing that window also closed Graffitty.

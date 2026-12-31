@@ -8195,7 +8195,7 @@ fn desktop_window(
                 set_live_blur(window, config.as_ref(), true);
             }
             #[cfg(windows)]
-            window_frame::round_corners(window, false);
+            window_frame::round_corners(window);
             cx.new(|cx| build(window, cx))
         })?,
     };

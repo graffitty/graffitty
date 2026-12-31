@@ -1913,7 +1913,9 @@ impl Render for FloatingPanel {
             .size_full()
             .relative()
             .track_focus(&self.focus)
-            .rounded(px(DOCK_RADIUS))
+            // Windows cuts the window's corners itself. A second, rounder cut
+            // here leaves the system's bright blur showing at each corner.
+            .when(!cfg!(windows), |frame| frame.rounded(px(DOCK_RADIUS)))
             .bg(color)
             .text_color(rgb(0xe4e7ed))
             .flex()
@@ -3412,7 +3414,7 @@ impl Desktop {
                 move |window, cx| {
                     // DockableWindow._init: borderless, our own chrome.
                     make_borderless(window);
-                    crate::window_frame::round_corners(window, true);
+                    crate::window_frame::round_corners(window);
                     let weak = owner.downgrade();
                     window.on_window_should_close(cx, move |_, cx| {
                         let _ = weak.update(cx, |ui, cx| ui.close_floating(panel, cx));

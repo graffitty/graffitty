@@ -1945,7 +1945,7 @@ impl Desktop {
             for &handle in &opened {
                 let entity = handle.update(cx, |_, window, cx| {
                     #[cfg(windows)]
-                    window_frame::round_corners(window, false);
+                    window_frame::round_corners(window);
                     let _ = window;
                     cx.entity()
                 })?;

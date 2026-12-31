@@ -67,6 +67,8 @@ export default class Sessions extends View {
   init() {
     this.pressed = null;
     this.over = null;
+    // The header the button went down on. A release from a drag that began elsewhere folds nothing.
+    this.headerPress = null;
     this.sessionPress = null;
     this.sessionOver = null;
     this.suppressClick = false;
@@ -193,6 +195,7 @@ export default class Sessions extends View {
       .when(this.pressed !== null && this.over === group.id && this.pressed !== group.id, (el) => el.child(
         div().absolute().left(0).right(0).h(2).bg(t.accent).when(fromIndex < index, (l) => l.bottom(0)).when(fromIndex > index, (l) => l.top(0))))
       .on_mouse_down("left", () => {
+        this.headerPress = group.id;
         if (!group.saved) return;
         this.pressed = group.id;
         this.over = group.id;
@@ -205,11 +208,12 @@ export default class Sessions extends View {
         }
       })
       .on_mouse_up("left", (_e, cx) => {
-        const from = this.pressed, over = this.over;
+        const from = this.pressed, over = this.over, clicked = this.headerPress === group.id;
         this.pressed = null;
         this.over = null;
+        this.headerPress = null;
         if (from !== null && over === group.id && from !== group.id) run("MoveServer", { server: from, target: group.id, before: fromIndex > index });
-        else if (from === group.id || from === null) this.fold(group.id, cx);
+        else if (clicked) this.fold(group.id, cx);
         cx.notify();
       })
       .child(h_flex().h(28).flex_none().gap(6).items_center()
@@ -277,7 +281,7 @@ export default class Sessions extends View {
       })
       .child(v_flex().id("list").flex_1().min_h(0).px(4).overflow_y_scrollbar()
         .when((live("sessions_drop") ?? {}).key === "list", (el) => el.bg(t.hover))
-        .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.over = null; this.sessionPress = null; this.sessionOver = null; cx.notify(); })
+        .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.over = null; this.headerPress = null; this.sessionPress = null; this.sessionOver = null; cx.notify(); })
         .children(rows))
       .when(Boolean(status), (el) => el.child(div().id("status").px(8).h(18).text_size(11).text_color(t.dim).truncate().child(status)))
       .when(!touch && roomy, (el) => el.child(h_flex().id("add-server").mx(4).mb(4).h(28).flex_none().items_center().justify_center().rounded(8).text_size(14)

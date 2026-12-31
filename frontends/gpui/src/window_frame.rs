@@ -402,11 +402,10 @@ fn layout_for_platform() -> &'static [Vec<Button>; 2] {
 /// No-op on earlier Windows versions and on non-Windows platforms.
 #[allow(dead_code)]
 #[cfg(windows)]
-pub(crate) fn round_corners(window: &Window, small: bool) {
+pub(crate) fn round_corners(window: &Window) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_ROUND: u32 = 2;
-    const DWMWCP_ROUNDSMALL: u32 = 3;
     #[link(name = "dwmapi")]
     unsafe extern "system" {
         fn DwmSetWindowAttribute(
@@ -422,7 +421,7 @@ pub(crate) fn round_corners(window: &Window, small: bool) {
     let RawWindowHandle::Win32(raw) = handle.as_raw() else {
         return;
     };
-    let preference: u32 = if small { DWMWCP_ROUNDSMALL } else { DWMWCP_ROUND };
+    let preference: u32 = DWMWCP_ROUND;
     // SAFETY: `raw.hwnd` is a live HWND borrowed from `window`, and `preference`
     // is a valid 4-byte `DWM_WINDOW_CORNER_PREFERENCE` value.
     unsafe {
@@ -437,7 +436,7 @@ pub(crate) fn round_corners(window: &Window, small: bool) {
 
 #[allow(dead_code)]
 #[cfg(not(windows))]
-pub(crate) fn round_corners(_window: &Window, _small: bool) {}
+pub(crate) fn round_corners(_window: &Window) {}
 
 #[cfg(target_os = "macos")]
 mod macos_folder_services {

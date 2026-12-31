@@ -603,3 +603,34 @@ fn restoring_scroll_repositions_cached_rows_and_can_return_to_the_top() {
     mods.restore_scroll(b, top);
     assert_eq!(point(&frame(&mut mods, b), key), (x, y));
 }
+
+/// A panel carried by its title and docked again lets go over its own list. Only a press on a
+/// server's header may fold it.
+#[test]
+fn a_release_from_another_drag_folds_no_server() {
+    let (mut mods, copy, _) = setup_sessions_mod();
+    mods.publish("sessions", json!([
+        {"id":"local", "local":true, "connected":true, "sessions":[{"id":"$1", "name":"one"}]},
+        {"id":"remote", "name":"Remote", "saved":true, "connected":true, "sessions":[{"id":"$2", "name":"two"}]}
+    ]));
+    let all = vec!["session-local-$1", "session-remote-$2"];
+    let hits = frame(&mut mods, copy);
+    for key in ["server-local", "server-remote", "session-local-$1"] {
+        let (x, y) = point(&hits, key);
+        mods.pointer(copy, PointerEvent::Up { x, y, button: Button::Left });
+        assert_eq!(order(&frame(&mut mods, copy)), all, "a release over {key}");
+    }
+    // Pressed on a session, let go on the header.
+    drag(&mut mods, copy, point(&hits, "session-local-$1"), point(&hits, "server-local"));
+    assert_eq!(order(&frame(&mut mods, copy)), all);
+    // A click still folds and unfolds each kind of server.
+    for (key, left) in [("server-local", "session-remote-$2"), ("server-remote", "session-local-$1")] {
+        let at = point(&frame(&mut mods, copy), key);
+        click(&mut mods, copy, at);
+        assert_eq!(order(&frame(&mut mods, copy)), vec![left]);
+        let at = point(&frame(&mut mods, copy), key);
+        click(&mut mods, copy, at);
+        assert_eq!(order(&frame(&mut mods, copy)), all);
+    }
+    assert!(mods.take_requests().is_empty());
+}

@@ -1,6 +1,39 @@
 """The docked panels: hide and show them, move one to another edge, take it out
-into a window of its own and put it back."""
+into a window of its own and put it back. One drag takes the Sessions panel out
+and back; letting go over its list folds nothing."""
+COMPUTER = "server-shared://local"
 SETUP = {"client": '[effects]\nprofile = "off"\n'}
+
+
+def sessions_out_and_back(t):
+    """Without letting go in between. The release lands on the computer's name in the list."""
+    panel = lambda: next(name for name, p in t.state()["hits"]["panels"].items() if p["name"] == "sessions")
+    rows = lambda: [name for name, _ in t.state()["hits"]["panels"][panel()]["hits"] if name.startswith("session-")]
+    x, y, w, h = t.state()["area"]
+    t.drag((x - 4, y + h * .8), (x + 230, y + h * .8))
+    t.wait(lambda: t.has("dock-title-1"), "Wide enough, the panels show their names")
+    t.settle()
+    listed = rows()
+    t.check(listed, "Sessions lists this computer's session")
+    t.move(t.button(panel(), COMPUTER))
+    name = t.at
+    x, y, w, h = t.state()["area"]
+    t.window = t.windows()[0]["id"]  # The pointer's places count from here, also over the panel's own window.
+    t.move(t.find("dock-title-1").at(.3))
+    t.press()
+    t.move((x + w * .5, y + h * .5), seconds=.6)
+    t.wait(lambda: len(t.windows()) == 2, "The panel comes along in a window of its own")
+    t.move(name, seconds=.6)
+    t.settle()
+    t.shot("sessions-over-its-place")
+    t.release()
+    t.wait(lambda: len(t.windows()) == 1 and t.has("dock-title-1"), "It docks again")
+    t.settle()
+    t.check(rows() == listed, "The session is still listed")
+    t.click(t.button(panel(), COMPUTER))
+    t.wait(lambda: not rows(), "A click on the computer's name folds it")
+    t.click(t.button(panel(), COMPUTER))
+    t.wait(lambda: rows() == listed, "Another click unfolds it")
 
 
 def play(t):
@@ -22,6 +55,9 @@ def play(t):
         t.settle()
         t.shot(f"carried-{int(target[1])}")
         t.release()
+
+    t.say("Take Sessions out and back in one drag")
+    sessions_out_and_back(t)
 
     t.say("Open Resource Monitor")
     before = room()
