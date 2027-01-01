@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [v0.0.25] - 2026-12-31
+## [v0.0.25] - 2027-01-02
 ### :sparkles: New Features
 - **desktop**: move, zoom and arrange the workspace with your hands in front of the camera, on macOS, Windows and Linux (experimental) ([#28](https://github.com/graffitty/graffitty/pull/28)). Open **View → Hand Gestures (Experimental)**, or press F4 on a Mac. With two or more cameras, choose one in the panel. See [Hand gestures](everyday-use/hand-gestures.md).
 - **cli**: `gft dev node-mock agy` runs a scripted Antigravity terminal, for demos and tests. The other mocks moved to the same command: `node-mock claude`, `codex`, `systemone` and `slack-send` replace `claude-mock`, `codex-mock`, `systemone-mock` and `slack-send-demo`.

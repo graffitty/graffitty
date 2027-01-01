@@ -520,7 +520,7 @@ impl Desktop {
         let experimental = div().id("hand-experimental")
             .px(px(6.)).h(px(18.)).flex().flex_none().items_center().rounded(px(9.))
             .bg(rgba(0xe0af6833)).text_color(rgb(0xe0af68))
-            .tooltip(crate::browser::hint(label("Experimental: the gestures, the F4 key and the hand model can change.")))
+            .tooltip(crate::browser::hint(label("Experimental: the gestures, the shortcut and the hand model can change.")))
             .child(label("Experimental"));
         let remove = model.as_ref().filter(|m| m.installed && !m.busy()).map(|_| {
             chrome_button("hand-model-remove", label("Remove hand model"), label("Remove hand model"))
@@ -846,7 +846,7 @@ mod tests {
         let messages = catalog["messages"].as_object().unwrap();
         let sources = [
             "Hand Gestures", "Hand Gestures (Experimental)", "Experimental",
-            "Experimental: the gestures, the F4 key and the hand model can change.",
+            "Experimental: the gestures, the shortcut and the hand model can change.",
             "Save recording", SAVED, NOT_SAVED, "Camera", "Act on gestures", "Pause in background", "The camera is off.",
             "Not acting on gestures", "Monitor %d", "Multi-Monitor", "Paused while Graffitty is in the background.",
             "Loading the hand model…", "Waiting for camera access…", "No camera found.", "Hand gestures could not start.",

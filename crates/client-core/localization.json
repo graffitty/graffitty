@@ -17628,18 +17628,18 @@
       "sv": "Experimentell",
       "da": "Eksperimentel"
     },
-    "Experimental: the gestures, the F4 key and the hand model can change.": {
-      "en-US": "Experimental: the gestures, the F4 key and the hand model can change.",
-      "fr": "Expérimental : les gestes, la touche F4 et le modèle de main peuvent changer.",
-      "pt-BR": "Experimental: os gestos, a tecla F4 e o modelo de mão podem mudar.",
-      "es": "Experimental: los gestos, la tecla F4 y el modelo de mano pueden cambiar.",
-      "it": "Sperimentale: i gesti, il tasto F4 e il modello della mano possono cambiare.",
-      "ko": "실험적 기능: 제스처, F4 키, 손 모델은 바뀔 수 있습니다.",
-      "ja": "試験的な機能です。ジェスチャー、F4 キー、ハンドモデルは変わることがあります。",
-      "de": "Experimentell: Gesten, die Taste F4 und das Handmodell können sich ändern.",
-      "nb": "Eksperimentell: bevegelsene, F4-tasten og håndmodellen kan endres.",
-      "sv": "Experimentell: gesterna, F4-tangenten och handmodellen kan ändras.",
-      "da": "Eksperimentel: bevægelserne, F4-tasten og håndmodellen kan ændre sig."
+    "Experimental: the gestures, the shortcut and the hand model can change.": {
+      "en-US": "Experimental: the gestures, the shortcut and the hand model can change.",
+      "fr": "Expérimental : les gestes, le raccourci et le modèle de main peuvent changer.",
+      "pt-BR": "Experimental: os gestos, o atalho e o modelo de mão podem mudar.",
+      "es": "Experimental: los gestos, el atajo y el modelo de mano pueden cambiar.",
+      "it": "Sperimentale: i gesti, la scorciatoia e il modello della mano possono cambiare.",
+      "ko": "실험적 기능: 제스처, 단축키, 손 모델은 바뀔 수 있습니다.",
+      "ja": "試験的な機能です。ジェスチャー、ショートカット、ハンドモデルは変わることがあります。",
+      "de": "Experimentell: Gesten, das Tastenkürzel und das Handmodell können sich ändern.",
+      "nb": "Eksperimentell: bevegelsene, snarveien og håndmodellen kan endres.",
+      "sv": "Experimentell: gesterna, kortkommandot och handmodellen kan ändras.",
+      "da": "Eksperimentel: bevægelserne, genvejen og håndmodellen kan ændre sig."
     },
     "The hand model is not installed.": {
       "en-US": "The hand model is not installed.",

@@ -2,7 +2,7 @@
 
 !!! warning "Experimental"
 
-    This feature is experimental. The gestures, the **F4** key binding and the hand model can change in any release.
+    This feature is experimental. The gestures, the shortcut and the hand model can change in any release.
 
 Open **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Hand Gestures (Experimental)**. On a Mac, **F4** does the same. Then:
 
