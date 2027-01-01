@@ -66,8 +66,7 @@ impl Default for ResolvedLens {
 /// What the camera does to the wall this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Wall {
-    /// Unit-scale Main View, including graphs and stashed panes. Only where
-    /// terminals keep their own ink texture: direct glyphs would be stretched.
+    /// Unit-scale Main View, including graphs and stashed panes.
     pub native_main: bool,
     /// The camera's lean (yaw, pitch), radians: TypingCamera.tilt.
     pub tilt: Vec2,
@@ -228,6 +227,8 @@ impl Wall {
         let [left, top, w, h] = region;
         let scale = self.zoom.recip();
         let raster = LayerRaster {
+            // Retained ink already owns its pixel grid.
+            direct_paint: !cfg!(retained_ink),
             extent: [(left + w).ceil() as u64, (top + h).ceil() as u64],
             scale,
             offset: point(ScaledPixels(left - x * scale), ScaledPixels(top - y * scale)),
@@ -881,7 +882,7 @@ impl Desktop {
             0.
         };
         Wall {
-            native_main: cfg!(retained_ink) && self.framing == framing::FrameMode::Main && self.navigation.scale() == 1.,
+            native_main: self.framing == framing::FrameMode::Main && self.navigation.scale() == 1.,
             edge_shadow,
             edge_margin: camera.edge_margin,
             tilt: pose.tilt,

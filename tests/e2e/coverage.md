@@ -1492,9 +1492,19 @@ The typical change in a row's spacing from one frame to the next, in device pixe
 | Linux X11, software Vulkan, zoom, 0.0.24 | 1.00 | 1.00 |
 | Linux X11, software Vulkan, zoom | 0.12 | 0.06 |
 
-In the default Flat 3D world on macOS wgpu, a tilt changes the spacing by 0.03 (Korean) and 0.02 (box lines) at the 90th percentile.
+A tilt in the default Flat 3D world, 90th percentile:
 
-Phone and Linux numbers come from screenshots, taken before the 3D page filter of the same day. No physical phone and no Linux GPU was used. On Linux, 3 of 12 Korean changes were still about half a pixel.
+| Where | Korean | Box lines |
+| --- | ---: | ---: |
+| macOS wgpu, offscreen | 0.03 | 0.02 |
+| Windows 11 PC, before the page grid | 0.14 | 0.37 |
+| Windows 11 PC | 0.02 | 0.02 |
+| Linux X11, software Vulkan, before the page grid | 0.23 | 0.13 |
+| Linux X11, software Vulkan | 0.11 | 0.13 |
+| Android emulator, before the page grid, largest of 9 to 14 | 0.13 | 0.16 |
+| Android emulator, largest of 9 | 0.08 | 0.05 |
+
+Phone and Linux numbers come from screenshots. The Linux and Android zoom rows were taken before the 3D page filter of the same day. No physical phone and no Linux GPU was used. On Linux, 3 of 12 Korean zoom changes were still about half a pixel.
 
 ## Graph editing, 2026-12-21
 

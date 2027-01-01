@@ -42,6 +42,8 @@ impl From<bool> for PaddedBool32 {
 pub struct LayerRaster {
     /// Size of the offscreen target in texels.
     pub extent: [u64; 2],
+    /// Snap direct drawing to this grid before the scene is projected.
+    pub direct_paint: bool,
     /// Texels per device pixel.
     pub scale: f32,
     /// Position of the window origin in the target, in texels.

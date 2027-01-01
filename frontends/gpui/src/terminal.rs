@@ -422,7 +422,13 @@ pub fn surface_rows(
                 let strike_y = (baseline_y - 0.5 * (0.53 * frame.font_size as f32 * scale + rule_thick))
                     .clamp(0., (ch - rule_thick).max(0.));
                 // Box and block sprites share one rule per paint, not a font lookup per cell.
-                let sf = window.scale_factor();
+                let page = window.page_raster();
+                let sf = window.scale_factor() * page.map_or(1., |r| r.scale);
+                // Keep sprite geometry in whole page texels through tessellation.
+                // Subtract the fractional overscan offset only when placing it.
+                let offset = page.map_or([0., 0.], |r| [r.offset.x.0, r.offset.y.0]);
+                let snap_x = |v: f32| (v * sf + offset[0]).round();
+                let snap_y = |v: f32| (v * sf + offset[1]).round();
                 let sprite_thick = sprite_rule(
                     f32::from(window.text_system().underline_thickness(primary_id, font_px)),
                     sf,
@@ -489,17 +495,15 @@ pub fn surface_rows(
                     }
                 };
                 let paint_sprite = |cp: u32, x: Pixels, y: Pixels, w_cells: u16, ink: Rgba, window: &mut Window, cx: &mut App, batch: Option<&mut SpriteRects>| {
-                    let sf = window.scale_factor();
-                    let snap = |v: f32| (v * sf).round();
-                    let (left, top) = (snap(f32::from(x)), snap(f32::from(y)));
+                    let (left, top) = (snap_x(f32::from(x)), snap_y(f32::from(y)));
                     let cell = sprite::Cell {
                         x: left,
                         y: top,
-                        w: snap(f32::from(x) + w_cells as f32 * cw) - left,
-                        h: snap(f32::from(y) + ch) - top,
+                        w: snap_x(f32::from(x) + w_cells as f32 * cw) - left,
+                        h: snap_y(f32::from(y) + ch) - top,
                     };
                     let fg = sprite::Color { r: ink.r, g: ink.g, b: ink.b, a: ink.a };
-                    if cfg!(wgpu_renderer) && (0x2500..=0x257f).contains(&cp) {
+                    if page.is_none() && cfg!(wgpu_renderer) && (0x2500..=0x257f).contains(&cp) {
                         let center = [
                             (f32::from(x) + w_cells as f32 * cw * box_cx_frac) * sf - left,
                             (f32::from(y) + ch * box_cy_frac) * sf - top,
@@ -517,31 +521,29 @@ pub fn surface_rows(
                     }
                 };
                 let paint_underline = |style: Underline, x: Pixels, y: Pixels, w_cells: u16, ul_color: Rgba, window: &mut Window, cx: &mut App| {
-                    let sf = window.scale_factor();
-                    let snap = |v: f32| (v * sf).round();
                     let thick = (rule_thick * sf).round().max(1.);
                     let color = sprite::Color { r: ul_color.r, g: ul_color.g, b: ul_color.b, a: ul_color.a };
-                    let top = snap(f32::from(y));
-                    let h = snap(f32::from(y) + ch) - top;
+                    let top = snap_y(f32::from(y));
+                    let h = snap_y(f32::from(y) + ch) - top;
                     let ul_y = (underline_y * sf).round().clamp(0., (h - thick).max(0.));
                     if matches!(style, Underline::Curly | Underline::Dotted | Underline::Dashed) {
                         for k in 0..w_cells {
                             let x0 = f32::from(x) + k as f32 * cw;
-                            let left = snap(x0);
+                            let left = snap_x(x0);
                             let cell = sprite::Cell {
                                 x: left,
                                 y: top,
-                                w: snap(x0 + cw) - left,
+                                w: snap_x(x0 + cw) - left,
                                 h,
                             };
                             sprite::underline(&mut SpriteCanvas { window, sf, cx, batch: None, unsnapped: false }, cell, color, thick, ul_y, style);
                         }
                     } else {
-                        let left = snap(f32::from(x));
+                        let left = snap_x(f32::from(x));
                         let cell = sprite::Cell {
                             x: left,
                             y: top,
-                            w: snap(f32::from(x) + w_cells as f32 * cw) - left,
+                            w: snap_x(f32::from(x) + w_cells as f32 * cw) - left,
                             h,
                         };
                         sprite::underline(&mut SpriteCanvas { window, sf, cx, batch: None, unsnapped: false }, cell, color, thick, ul_y, style);
@@ -1163,7 +1165,8 @@ struct SpriteCanvas<'a> {
 
 impl SpriteCanvas<'_> {
     fn point(&self, (x, y): (f32, f32)) -> Point<Pixels> {
-        point(px(x / self.sf), px(y / self.sf))
+        let offset = self.window.page_raster().map_or([0., 0.], |r| [r.offset.x.0, r.offset.y.0]);
+        point(px((x - offset[0]) / self.sf), px((y - offset[1]) / self.sf))
     }
 
     /// Rasterize small glyphs at device resolution and reuse their images.

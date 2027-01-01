@@ -1302,6 +1302,7 @@ pub struct Window {
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
+    page_raster: Option<crate::LayerRaster>,
     glyph_mask_density: Option<f32>,
     glyph_background: Option<Rgba>,
     glyph_ink: Option<Vec<GlyphInk>>,
@@ -2483,6 +2484,7 @@ impl Window {
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
+            page_raster: None,
             glyph_mask_density: None,
             glyph_ink: None,
             glyph_background: None,
@@ -3822,9 +3824,20 @@ impl Window {
         }
     }
 
-    #[inline]
-    fn snap_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
+    /// Texel grid of a projected page painted directly into the current scene.
+    /// Layout and recorded operations stay in window coordinates.
+    pub fn page_raster(&self) -> Option<crate::LayerRaster> {
+        self.page_raster
+    }
+
+    fn raster_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
         let scale_factor = self.scale_factor();
+        if let Some(r) = self.page_raster {
+            let snap = |p: Point<Pixels>| {
+                (p.scale(scale_factor * r.scale) + r.offset).map(|v| ScaledPixels(round_half_toward_zero(v.0)))
+            };
+            return Bounds::from_corners(snap(bounds.origin), snap(bounds.bottom_right()));
+        }
         let left = round_to_device_pixel(bounds.left().0, scale_factor);
         let top = round_to_device_pixel(bounds.top().0, scale_factor);
         let right = round_to_device_pixel(bounds.right().0, scale_factor).max(left);
@@ -3835,10 +3848,24 @@ impl Window {
         )
     }
 
+    fn bounds_from_raster(&self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+        if let Some(r) = self.page_raster {
+            Bounds::new((bounds.origin - r.offset) * r.scale.recip(), bounds.size.map(|v| v * r.scale.recip()))
+        } else {
+            bounds
+        }
+    }
+
+    #[inline]
+    fn snap_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
+        self.bounds_from_raster(self.raster_bounds(bounds))
+    }
+
     /// Rounds half-to-zero but clamps any non-zero input up to 1 dp so thin strokes do not disappear.
     #[inline]
     fn snap_stroke(&self, value: Pixels) -> ScaledPixels {
-        ScaledPixels(round_stroke_to_device_pixel(value.0, self.scale_factor()))
+        let scale = self.page_raster.map_or(1., |r| r.scale);
+        ScaledPixels(round_stroke_to_device_pixel(value.0, self.scale_factor() * scale) / scale)
     }
 
     #[inline]
@@ -3850,6 +3877,13 @@ impl Window {
     #[inline]
     fn cover_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
         let scale_factor = self.scale_factor();
+        if let Some(r) = self.page_raster {
+            let to_page = |p: Point<Pixels>| p.scale(scale_factor * r.scale) + r.offset;
+            return self.bounds_from_raster(Bounds::from_corners(
+                to_page(bounds.origin).map(|v| v.floor()),
+                to_page(bounds.bottom_right()).map(|v| v.ceil()),
+            ));
+        }
         let left = floor_to_device_pixel(bounds.left().0, scale_factor);
         let top = floor_to_device_pixel(bounds.top().0, scale_factor);
         let right = ceil_to_device_pixel(bounds.right().0, scale_factor).max(left);
@@ -5654,7 +5688,9 @@ impl Window {
         // Graffitty: root-grid glyphs keep their quarter-point pen but
         // rasterize every device pixel; embedded grid fonts rasterize on the
         // content's raster grid.
-        let density = if root_grid {
+        let density = if let Some(r) = self.page_raster {
+            Some(scale_factor * r.scale)
+        } else if root_grid {
             Some(scale_factor)
         } else {
             self.glyph_mask_density
@@ -5688,16 +5724,21 @@ impl Window {
             round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
                 / SUBPIXEL_VARIANTS_Y as f32,
         );
-        let subpixel_variant = Point::new(
-            if root_grid {
-                (glyph_origin.x.0.rem_euclid(1.) * f32::from(SUBPIXEL_VARIANTS_X)) as u8
-            } else if density.is_some() {
-                0 // Content-grid masks use an integer pen.
-            } else {
-                (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8
-            },
-            (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
-        );
+        let subpixel_variant = if self.page_raster.is_some() {
+            // Page pens already land on whole texels including the offset.
+            Point::default()
+        } else {
+            Point::new(
+                if root_grid {
+                    (glyph_origin.x.0.rem_euclid(1.) * f32::from(SUBPIXEL_VARIANTS_X)) as u8
+                } else if density.is_some() {
+                    0 // Content-grid masks use an integer pen.
+                } else {
+                    (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8
+                },
+                (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
+            )
+        };
         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
         let subpixel_rendering = density.is_none()
             && treatment == GlyphTreatment::Fill
@@ -5736,7 +5777,9 @@ impl Window {
                 .expect("Callback above only errors or returns Some");
             // A terminal mask is positioned in its texture before viewport filtering.
             let terminal_mask = !root_grid && density.is_some();
-            let pen = if terminal_mask {
+            let pen = if let Some(r) = self.page_raster {
+                (glyph_origin + r.offset).map(|v| ScaledPixels(round_half_toward_zero(v.0))) - r.offset
+            } else if terminal_mask {
                 glyph_origin
             } else if density.is_some() {
                 glyph_origin.map(|px| px.floor())
@@ -5855,10 +5898,15 @@ impl Window {
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
-        let scale_factor = self.scale_factor();
+        let scale_factor = self.scale_factor() * self.page_raster.map_or(1., |r| r.scale);
         let glyph_origin = origin.scale(scale_factor);
-        let mut integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
-        integer_origin.y = self.glyph_row(glyph_origin.y, integer_origin.y);
+        let integer_origin = if let Some(r) = self.page_raster {
+            (glyph_origin + r.offset).map(|v| ScaledPixels(round_half_toward_zero(v.0)))
+        } else {
+            let mut pen = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
+            pen.y = self.glyph_row(glyph_origin.y, pen.y);
+            pen
+        };
         let params = RenderGlyphParams {
             font_id,
             glyph_id,
@@ -5888,6 +5936,7 @@ impl Window {
                 origin: integer_origin + raster_bounds.origin.map(|v| ScaledPixels(v.0 as f32 - gutter as f32)),
                 size: tile.bounds.size.map(Into::into),
             };
+            let bounds = self.bounds_from_raster(bounds);
             self.note_glyph_ink(origin, bounds);
             let content_mask = self.snapped_content_mask();
             let opacity = self.element_opacity();
@@ -5921,7 +5970,7 @@ impl Window {
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
-        let bounds = self.snap_bounds(bounds);
+        let bounds = self.raster_bounds(bounds);
 
         let params = RenderSvgParams {
             path,
@@ -5961,7 +6010,7 @@ impl Window {
         self.next_frame.scene.insert_primitive(MonochromeSprite {
             order: 0,
             sampling: 0,
-            bounds: final_bounds,
+            bounds: self.bounds_from_raster(final_bounds),
             content_mask,
             color: color.opacity(element_opacity),
             tile,
@@ -6193,6 +6242,10 @@ impl Window {
         // not bleed through each other or square `element_opacity` when the
         // filtered texture composites onto the parent scene.
         let saved_opacity = std::mem::replace(&mut self.element_opacity, 1.0);
+        // Each offscreen target owns its grid. The nested light pass can use
+        // the same raster as the outer wall, but their scales never multiply.
+        let previous = self.page_raster;
+        self.page_raster = raster.filter(|r| r.direct_paint);
         if let Some([w, h]) = extent {
             let backing = self.scale_factor();
             self.content_mask_stack.push(ContentMask { bounds: Bounds::new(Point::default(), size(px(w as f32 / backing), px(h as f32 / backing))) });
@@ -6201,6 +6254,7 @@ impl Window {
         } else {
             paint(false, self);
         }
+        self.page_raster = previous;
         self.element_opacity = saved_opacity;
         let mut layer = std::mem::replace(&mut self.next_frame.scene, parent);
         layer.finish();
@@ -6250,6 +6304,7 @@ impl Window {
         self.invalidator.debug_assert_paint();
         let parent = std::mem::take(&mut self.next_frame.scene);
         let saved_opacity = std::mem::replace(&mut self.element_opacity, 1.0);
+        let previous = self.page_raster.take();
         if let Some([w, h]) = extent {
             let backing = self.scale_factor();
             self.content_mask_stack.push(ContentMask {
@@ -6263,6 +6318,7 @@ impl Window {
         } else {
             paint(false, self);
         }
+        self.page_raster = previous;
         self.element_opacity = saved_opacity;
         let mut layer = std::mem::replace(&mut self.next_frame.scene, parent);
         layer.finish();
