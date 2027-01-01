@@ -24,6 +24,10 @@ pub(super) struct Entry {
 pub(super) struct SharedMessages {
     entries: VecDeque<Entry>,
     next_seq: u64,
+    /// Newest entry dismissed in any window: the others close theirs too.
+    dismissed_seq: u64,
+    /// Counts dismissals: one may close a history without any new entry.
+    dismissals: u64,
 }
 impl Global for SharedMessages {}
 
@@ -41,6 +45,10 @@ pub(super) struct Messages {
     local_seq: u64,
     /// Newest entry sequence dismissed in this window (`DiagnosticPanel.dismissed_entry`).
     dismissed_seq: u64,
+    /// A dismissal here that `SharedMessages` has yet to learn.
+    dismissed: bool,
+    /// Last `SharedMessages.dismissals` this window followed.
+    seen_dismissals: u64,
     /// `DiagnosticPanel.showing_history`: show all entries until dismissed.
     showing_history: bool,
     /// Newest entry sequence `message-history` already scrolled to (`follow_end`).
@@ -166,6 +174,18 @@ impl Messages {
             // A local dismissal may fall in the middle of this batch.
             self.dismissed_seq = prior_seq + (self.dismissed_seq - self.synced_seq);
         }
+        let dismissed = std::mem::take(&mut self.dismissed);
+        if dismissed {
+            shared.dismissed_seq = shared.dismissed_seq.max(self.dismissed_seq);
+            shared.dismissals += 1;
+        }
+        if std::mem::replace(&mut self.seen_dismissals, shared.dismissals) != shared.dismissals && !dismissed && self.showing_history {
+            self.showing_history = false;
+            self.last_scrolled_seq.set(0);
+            self.view.clear();
+            self.clear_menu_for(|view| view == crate::selectable::TextView::Messages);
+        }
+        self.dismissed_seq = self.dismissed_seq.max(shared.dismissed_seq);
         if !self.shared_initialized {
             self.shared_initialized = true;
             // New windows start dismissed past historical entries so they do not
@@ -184,7 +204,7 @@ impl Messages {
                 }
             }
         }
-        pushed
+        pushed || dismissed
     }
 
     fn push(&mut self, warning: bool, message: String, at: &'static std::panic::Location<'static>) {
@@ -255,6 +275,7 @@ impl Messages {
 
     pub(super) fn dismiss(&mut self) {
         self.dismissed_seq = self.entries.back().map_or(self.synced_seq, |entry| entry.seq);
+        self.dismissed = true;
         self.showing_history = false;
         self.last_scrolled_seq.set(0);
         self.view.clear();
@@ -326,10 +347,6 @@ impl Desktop {
     /// Selects all visible messages in the Messages panel.
     pub(super) fn select_all_messages(&mut self, cx: &mut Context<Self>) {
         let text = self.messages_panel_text();
-        #[cfg(target_os = "android")]
-        if let Some(kind) = self.native_reader(crate::selectable::TextView::Messages) {
-            return crate::selectable::android::action(kind, false, &text);
-        }
         self.messages.view.select_all(&text);
         cx.notify();
     }
@@ -836,6 +853,44 @@ mod lost_server_tests {
             primary.visible().next_back().unwrap().message,
             format!("after-trim-{}", super::HISTORY_LIMIT + 4)
         );
+    }
+
+    #[test]
+    fn dismissing_in_one_window_dismisses_in_every_window_until_something_new() {
+        let mut shared = super::SharedMessages::default();
+        let (mut first, mut second) = (Messages::default(), Messages::default());
+        first.merge_history(&mut shared);
+        second.merge_history(&mut shared);
+        first.record("one".into());
+        first.merge_history(&mut shared);
+        second.merge_history(&mut shared);
+        assert!(first.is_open() && second.is_open());
+        second.dismiss();
+        assert!(second.merge_history(&mut shared), "the other windows draw again");
+        first.merge_history(&mut shared);
+        assert!(!first.is_open() && !second.is_open());
+        // A window that opens later must not dismiss what the others show.
+        second.record("two".into());
+        second.merge_history(&mut shared);
+        Messages::default().merge_history(&mut shared);
+        first.merge_history(&mut shared);
+        assert!(first.is_open() && second.is_open());
+        assert_eq!(first.visible().count(), 1);
+        // The history closes too, though no entry is newly dismissed.
+        first.dismiss();
+        first.merge_history(&mut shared);
+        second.merge_history(&mut shared);
+        first.toggle();
+        second.toggle();
+        assert!(first.is_open() && second.is_open());
+        second.dismiss();
+        second.merge_history(&mut shared);
+        first.merge_history(&mut shared);
+        assert!(!first.is_open() && !second.is_open());
+        // An earlier dismissal does not close a history opened after it.
+        first.toggle();
+        first.merge_history(&mut shared);
+        assert!(first.is_open());
     }
 
     #[test]

@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **panes**: with adaptive zoom, closing a terminal zooms out smoothly when a rule ends typing effects in the next pane's app ([#28](https://github.com/graffitty/graffitty/pull/28)). The view used to jump.
 - **windows**: a panel in a window of its own no longer has white marks at its four corners ([#28](https://github.com/graffitty/graffitty/pull/28)).
 - **sessions**: dragging the Sessions panel out and back in one go no longer folds a computer's session list ([#28](https://github.com/graffitty/graffitty/pull/28)).
+- **servers**: on phones, going to another server plays the session transition and keeps your panel sizes ([#28](https://github.com/graffitty/graffitty/pull/28)).
+- **messages**: dismissing messages in one window closes them in every window ([#28](https://github.com/graffitty/graffitty/pull/28)).
+- **android**: the Messages panel shows its text at once ([#28](https://github.com/graffitty/graffitty/pull/28)). It could stay blank until you touched it.
 
 ## [v0.0.24] - 2026-12-30
 ### :bug: Bug Fixes

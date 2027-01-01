@@ -701,11 +701,13 @@ impl Desktop {
                 let expected_entity = target["entity"].as_u64();
                 let mut target = target.clone();
                 target["window"] = Value::Null;
+                let arrive = self.hand_over();
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |ui, window, cx| {
                         if expected_entity.is_some_and(|entity| entity != ui.strip_owner.as_u64()) {
                             return;
                         }
+                        arrive(ui, window, cx);
                         window.activate_window();
                         let result = ui.accept(&target, cx);
                         ui.result(result, cx);

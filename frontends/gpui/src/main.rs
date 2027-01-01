@@ -7596,7 +7596,10 @@ fn desktop_window(
                     }
                     if win.is_window_active() {
                         #[cfg(any(target_os = "ios", target_os = "android"))]
-                        servers::home::note_viewed(win, cx);
+                        {
+                            servers::home::note_viewed(win, cx);
+                            ui.follow_docks(win, cx);
+                        }
                         #[cfg(target_os = "android")]
                         { ui.dictation_blur = None; }
                         if ui.reconnecting {

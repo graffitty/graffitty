@@ -419,7 +419,7 @@ impl Drag {
 /// ListDockSpace._saved: the docks, each panel keyed by its persistence key
 /// (`panel:<folder>` for a configured mod), so a changed mod list keeps
 /// every other panel's place.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Preferences {
     /// Each side's docked panels, in order.
     columns: [Vec<String>; 4],
@@ -446,7 +446,7 @@ pub struct Preferences {
 }
 
 /// One panel's saved state.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct SavedPanel {
     #[serde(default)]
     folded: bool,
@@ -2859,6 +2859,9 @@ impl Desktop {
                 });
             }
         }
+        // Another window may have raised or dismissed messages since.
+        self.messages.sync_shared(cx);
+        let show_messages = self.messages.is_open() && saved[MESSAGES].is_some_and(|p| p.open);
         self.docks.grab = None;
         self.docks.raised.clear();
         self.docks.closed_sessions = None;
@@ -2872,8 +2875,9 @@ impl Desktop {
                     .filter(|r| r.iter().all(|v| v.is_finite()) && r[2] > 0. && r[3] > 0.),
             ));
         }
-        // Messages from an earlier run are gone: the panel only remembers its place.
-        self.docks.closed_messages = take_messages(&mut columns, floating[MESSAGES]);
+        // With messages to show, the panel keeps its place and size. Those of
+        // an earlier run are gone: it only remembers its place.
+        self.docks.closed_messages = restore_messages(&mut columns, floating[MESSAGES], show_messages);
         self.docks.columns = columns;
         self.docks.widths = prefs.widths;
         self.docks.expanded = prefs.expanded;
@@ -2918,7 +2922,7 @@ impl Desktop {
         // ListDockSpace: Cmd+B's hidden docks are window state only; every
         // launch shows them.
         for (id, rect) in floating.iter().enumerate() {
-            if (id == SESSIONS && prefs.sessions_closed) || id == MESSAGES {
+            if (id == SESSIONS && prefs.sessions_closed) || (id == MESSAGES && !show_messages) {
                 continue;
             }
             if let Some([x, y, w, h]) = *rect
@@ -5647,6 +5651,11 @@ fn restored_folded(saved: bool, dock_only: bool) -> bool {
     saved && !dock_only
 }
 
+/// Where Messages reopens. It leaves `columns` unless it is shown now.
+fn restore_messages(columns: &mut [Vec<usize>; 4], floating: Option<[f32; 4]>, shown: bool) -> (usize, Option<[f32; 4]>) {
+    if shown { take_messages(&mut columns.clone(), floating) } else { take_messages(columns, floating) }
+}
+
 fn take_messages(columns: &mut [Vec<usize>; 4], floating: Option<[f32; 4]>) -> (usize, Option<[f32; 4]>) {
     let Some(side) = columns.iter().position(|c| c.contains(&MESSAGES)) else {
         return (3, None);
@@ -5695,7 +5704,7 @@ mod grab_tests {
 
 #[cfg(test)]
 mod messages_tests {
-    use super::{DockLayout, take_messages, MESSAGES};
+    use super::{DockLayout, restore_messages, take_messages, MESSAGES};
 
     /// MessagesWindow: "Messages sit below the status line, at the window
     /// edge, not between it and the terminal."
@@ -5723,6 +5732,12 @@ mod messages_tests {
         assert_eq!(take_messages(&mut columns, Some([1., 2., 420., 180.])), (2, Some([1., 2., 420., 180.])));
         assert_eq!(columns[2], vec![2]);
         assert_eq!(take_messages(&mut columns, None), (3, None));
+        // Shown now: it stays docked, and still knows where to reopen.
+        let mut shown = [vec![], vec![], vec![], vec![MESSAGES]];
+        assert_eq!(restore_messages(&mut shown, None, true), (3, None));
+        assert_eq!(shown[3], [MESSAGES]);
+        assert_eq!(restore_messages(&mut shown, None, false), (3, None));
+        assert!(shown[3].is_empty());
         let mut columns: [Vec<usize>; 4] = [vec![], vec![MESSAGES], vec![], vec![]];
         assert_eq!(take_messages(&mut columns, Some([0., 0., 0., 180.])), (1, None));
     }

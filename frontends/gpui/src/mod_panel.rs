@@ -3118,6 +3118,7 @@ impl Desktop {
         }
         let Some(handle) = target.host_window.downcast::<Desktop>() else { return Ok(()) };
         let (target_owner, target_generation) = (target.strip_owner, target.connection_generation);
+        let arrive = self.hand_over();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |ui, window, cx| {
                 if ui.attention.epoch() != epoch || ui.messages.server_lost() || !elsewhere_handoff_still_valid(
@@ -3130,6 +3131,7 @@ impl Desktop {
                 ) {
                     return;
                 }
+                arrive(ui, window, cx);
                 let result = ui.focus_agent(&address, fit);
                 // Its tab may show on another monitor of that server's group:
                 // only the window that reveals it is activated.

@@ -1674,6 +1674,15 @@ impl Desktop {
         self.session_flight = Some(flight);
     }
 
+    /// `frame` is what the other server's window last showed, unless its
+    /// desktop already handed over a clean one.
+    pub(super) fn depart_with(&mut self, frame: gpui::FrameSnapshot) {
+        if self.session_flight.as_ref().is_some_and(|flight| flight.server && flight.capture) {
+            let frame = self.flat_snapshot.take().unwrap_or(frame);
+            self.flat_snapshot.keep(Some(frame));
+        }
+    }
+
     fn begin_flight(&mut self, side: f32, cut: bool) {
         // Push/Pull paints two transformed tabs. Neither matches the resting
         // glyph positions used for a session departure.

@@ -4053,15 +4053,6 @@ impl Chooser {
                 cx.notify();
             }));
         let body = open.then(|| {
-            #[cfg(target_os = "android")]
-            if self.menu.is_none() && self.editor.is_none() && self.removing.is_none()
-                && self.codes.is_empty() && self.reorder.is_none()
-                && !self.home.as_ref().is_some_and(home::Home::list_obscured)
-            {
-                return div().id(("server-ssh-log-body", index))
-                    .h(px(180.)).p(px(10.)).rounded_b(px(6.)).bg(rgb(0x19191e))
-                    .child(crate::selectable::android::reader("ssh", log.text.clone(), true));
-            }
             let mut styled = StyledText::new(log.text.clone());
             if let Some(range) = log.selectable.selected(&log.text) {
                 styled = styled.with_highlights([(
