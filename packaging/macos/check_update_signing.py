@@ -33,6 +33,8 @@ def bundle_id(app):
 
 
 AUDIO_INPUT = "com.apple.security.device.audio-input"
+# Hand gestures (experimental) open the camera while their panel is open.
+CAMERA = "com.apple.security.device.camera"
 
 
 def check_microphone(app):

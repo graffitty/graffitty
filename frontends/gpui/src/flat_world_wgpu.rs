@@ -739,6 +739,91 @@ mod gpu_tests {
     }
 
     #[test]
+    fn overscan_keeps_lens_radius_in_output_pixels() {
+        let (device, queue) = test_device();
+        let mut state = State::new(&device, FORMAT, blur_format(true));
+        let size = [256, 128];
+        let mut render = |input: [u32; 2], radius: f32| {
+            let source = upload_split(&device, &queue, input, RED, BLUE);
+            let mut u = front_uniforms([256., 128.], radius);
+            u.viewport = [0., 0., input[0] as f32, input[1] as f32];
+            u.sheet[0] = 256. / u.viewport[2];
+            u.wave_meta[2] = u32::from(input != size);
+            read_rgba(&device, &queue, &state.render(&queue, &source, size, &u))
+        };
+        for radius in [6., 12., 24.] {
+            let fitted = render(size, radius);
+            let native = render([320, 160], radius);
+            for x in 96..160 {
+                let a = pixel(&fitted, size[0], x, 64);
+                let b = pixel(&native, size[0], x, 64);
+                assert!(a[0].abs_diff(b[0]) <= 3, "radius {radius} x {x}: {a:?} vs {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn overscan_keeps_native_phase_and_covers_the_tilted_view() {
+        use super::super::Wall;
+        use graffitty_scene_core::{
+            adaptive_projection::{FlatAdaptiveProjection, FlatCanvasPose},
+            glam::Vec2,
+        };
+        use gpui::{Bounds, point, px, size};
+
+        let (device, queue) = test_device();
+        let mut state = State::new(&device, FORMAT, blur_format(true));
+        for viewport in [Vec2::new(640., 400.), Vec2::new(360., 640.)] {
+            let origin = Vec2::new(0., 42.);
+            let capture = crate::gpu_canvas::Frame {
+                bounds: Bounds::new(point(px(origin.x), px(origin.y)), size(px(viewport.x), px(viewport.y))),
+                backing: 2.,
+            };
+            assert!(Wall::default().page_raster(capture).is_none());
+            for sign in [Vec2::ONE, -Vec2::ONE, Vec2::new(1., -1.), Vec2::new(-1., 1.)] {
+                let mut camera = FlatAdaptiveProjection::default();
+                let tilt = sign * 4_f32.to_radians();
+                let drift = sign * Vec2::new(1.2, -1.6);
+                let lean = FlatCanvasPose { tilt, offset: drift, zoom: 1. };
+                let pose = camera.set_3d_pose(viewport, Vec2::ZERO, 1., Vec2::ZERO, lean, 0.05);
+                let curvature = 1.5_f32.to_radians();
+                let pose = camera.cover_saddle(viewport, pose, curvature);
+                let wall = Wall {
+                    frame: camera.wall_frame(viewport, Vec2::ZERO),
+                    curvature: camera.fitted_curvature(curvature), tilt, offset: pose.offset, zoom: pose.zoom,
+                    ..Wall::default()
+                };
+                let (raster, region) = wall.page_raster(capture).unwrap();
+                let source_size = raster.extent.map(|n| n as u32);
+                let source = upload_split(&device, &queue, source_size, RED, BLUE);
+                let output = capture.extent();
+                let mut u = wall.uniforms(viewport, region, output.map(|n| n as f32));
+                u.wave_meta[2] = 1;
+                let base = Vec2::new(raster.offset.x.0, raster.offset.y.0);
+                for p in [Vec2::ZERO, viewport * 0.5, viewport] {
+                    let fitted = p * pose.zoom + pose.offset;
+                    let texel = (origin + fitted) * capture.backing * raster.scale + base;
+                    let expected = p * capture.backing + (pose.offset * capture.backing / pose.zoom).ceil();
+                    assert!(texel.distance(expected) < 0.001);
+                    let recovered = (texel - Vec2::new(region[0], region[1])) / Vec2::new(region[2], region[3]);
+                    assert!((recovered * viewport).distance(fitted) < 0.001);
+                }
+                let bytes = read_rgba(&device, &queue, &state.render(&queue, &source, output, &u));
+                for y in 0..output[1] {
+                    for x in [0, 1, output[0] - 2, output[0] - 1] {
+                        assert!(pixel(&bytes, output[0], x, y)[3] >= 230, "{sign:?} {x} {y}");
+                    }
+                }
+                for y in [0, 1, output[1] - 2, output[1] - 1] {
+                    for x in 0..output[0] {
+                        assert!(pixel(&bytes, output[0], x, y)[3] >= 230, "{sign:?} {x} {y}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn zoomed_out_typing_keeps_both_sides_of_the_wall_opaque() {
         use super::super::Wall;
         use graffitty_scene_core::{
@@ -856,6 +941,95 @@ mod gpu_tests {
         }
     }
 
+    /// A lean puts each row at its own phase. A stroke must then keep its
+    /// light, its place and its sharpness (sum of squared steps across it)
+    /// at every phase, or it pulses and wriggles as the wall moves.
+    #[test]
+    fn a_leaning_wall_keeps_strokes_evenly_sharp_at_every_phase() {
+        let (device, queue) = test_device();
+        let size = [64, 64];
+        let mut state = State::new(&device, FORMAT, blur_format(true));
+        for (paper, ink) in [(32u8, 224u8), (224, 32)] {
+            for thick in [1u32, 2] {
+                let source = upload_split(&device, &queue, size, [paper, paper, paper, 255], [paper, paper, paper, 255]);
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: 0, y: 30, z: 0 }, ..source.as_image_copy() },
+                    &[ink, ink, ink, 255].repeat((64 * thick) as usize),
+                    wgpu::TexelCopyBufferLayout { bytes_per_row: Some(64 * 4), ..Default::default() },
+                    wgpu::Extent3d { width: 64, height: thick, depth_or_array_layers: 1 },
+                );
+                let mut ranges = [0f32; 2];
+                let mut means = [0f32; 2];
+                for (case, lean) in [0f32, 0.05].into_iter().enumerate() {
+                    let mut sharp = Vec::new();
+                    for step in 0..=16 {
+                        let mut u = front_uniforms([64., 64.], 0.);
+                        u.content_gloss[1] = lean;
+                        u.rect[1] -= step as f32 / 16. * 2. / 64.;
+                        let bytes = read_rgba(&device, &queue, &state.render(&queue, &source, size, &u));
+                        let column: Vec<f32> = (24..40).map(|y| f32::from(pixel(&bytes, 64, 16, y)[0])).collect();
+                        let (low, high) = (f32::from(paper.min(ink)), f32::from(paper.max(ink)));
+                        // At rest the wall blends stored values, leaning it blends light.
+                        let light = |v: f32| {
+                            let c = v / 255.;
+                            if case == 0 { v } else if c <= 0.04045 { c / 12.92 * 255. } else { ((c + 0.055) / 1.055).powf(2.4) * 255. }
+                        };
+                        // The even filter has a faint halo, as every sharp one has.
+                        let halo = if case == 0 { 0. } else { 0.05 * (light(high) - light(low)) };
+                        assert!(column.iter().all(|&v| (light(low) - halo..=light(high) + halo).contains(&light(v))), "halo: {column:?}");
+                        let sign = if ink > paper { 1. } else { -1. };
+                        let weight: Vec<f32> = column.iter().map(|&v| (light(v) - light(f32::from(paper))) * sign).collect();
+                        let total: f32 = weight.iter().sum();
+                        let center = weight.iter().enumerate().map(|(i, w)| i as f32 * w).sum::<f32>() / total;
+                        let phase = step as f32 / 16.;
+                        let expected = 6. + (thick as f32 - 1.) / 2. - phase;
+                        assert!((center - expected).abs() < 0.02, "lean {lean}, step {step}: center off by {}", center - expected);
+                        // The sharpener raises the contrast of isolated one-pixel
+                        // strokes. A two-pixel rule keeps its integrated contrast.
+                        let gain = if thick == 1 && case == 0 {
+                            0.7 * phase * (1. - phase)
+                        } else {
+                            0.
+                        };
+                        let full = (light(f32::from(ink)) - light(f32::from(paper))).abs() * (thick as f32 + gain);
+                        // The halo of a dark page ends at black, which costs a little light.
+                        assert!((total - full).abs() <= 3f32.max(full * 0.025), "lean {lean}, step {step}: contrast {total} of {full}");
+                        let aligned = 2. * (light(f32::from(ink)) - light(f32::from(paper))).powi(2);
+                        sharp.push(column.windows(2).map(|p| (light(p[1]) - light(p[0])).powi(2)).sum::<f32>() / aligned);
+                    }
+                    let (low, high) = sharp.iter().fold((f32::MAX, 0f32), |(l, h), &s| (l.min(s), h.max(s)));
+                    ranges[case] = high - low;
+                    means[case] = sharp.iter().sum::<f32>() / sharp.len() as f32;
+                }
+                assert!(ranges[1] < ranges[0] * 0.5, "{thick} px, ink {ink}: range {ranges:?}");
+                assert!(means[1] > means[0] * 0.65, "{thick} px, ink {ink}: mean {means:?}");
+            }
+        }
+    }
+
+    /// The hand-over from rest: no lean gives today's pixels, and the
+    /// first sliver of lean changes no channel by more than one level.
+    #[test]
+    fn evening_fades_in_from_rest_without_a_step() {
+        let (device, queue) = test_device();
+        let size = [64, 64];
+        let source = upload_split(&device, &queue, size, [32, 32, 32, 255], [224, 224, 224, 255]);
+        let mut state = State::new(&device, FORMAT, blur_format(true));
+        let mut render = |lean: f32, shift: f32| {
+            let mut u = front_uniforms([64., 64.], 0.);
+            u.content_gloss[2] = lean;
+            u.rect[0] += shift * 2. / 64.;
+            read_rgba(&device, &queue, &state.render(&queue, &source, size, &u))
+        };
+        for shift in [0., 0.25, 0.5] {
+            let rest = render(0., shift);
+            let sliver = render(0.0004, shift);
+            let worst = rest.iter().zip(&sliver).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst <= 1, "shift {shift}: a 0.02 degree lean changed a channel by {worst}");
+        }
+        assert!(render(0., 0.) != render(0.05, 0.), "a full lean must even out whole-pixel phases");
+    }
+
     #[test]
     fn a_transparent_seam_never_emits_more_light_than_its_coverage() {
         let (device, queue) = test_device();
@@ -871,16 +1045,17 @@ mod gpu_tests {
             wgpu::Extent3d { width: 1, height: 32, depth_or_array_layers: 1 },
         );
         let mut state = State::new(&device, FORMAT, blur_format(true));
-        for linear in [false, true] {
+        for (linear, lean) in [(false, 0.), (true, 0.), (false, 0.05), (true, 0.05)] {
             for step in 1..8 {
                 let mut u = front_uniforms([64., 32.], 0.);
+                u.content_gloss[1] = lean;
                 u.rect[0] += step as f32 / 8. * 2. / 64.;
                 let out = state.render_linear(&queue, &source, size, &u, linear);
                 let bytes = read_rgba(&device, &queue, &out);
                 let [r, _, _, a] = pixel(&bytes, 64, 31, 16);
                 let alpha = f32::from(a) / 255.;
                 let limit = if linear { 1.055 * alpha.powf(1. / 2.4) - 0.055 } else { alpha };
-                assert!(f32::from(r) <= limit * 255. + 2., "linear={linear} step={step} red={r} alpha={a}");
+                assert!(f32::from(r) <= limit * 255. + 2., "linear={linear} lean={lean} step={step} red={r} alpha={a}");
                 assert!(r > 0 && a > 0 && a < 255);
             }
         }

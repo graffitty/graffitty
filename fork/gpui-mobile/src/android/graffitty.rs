@@ -1571,8 +1571,3 @@ pub fn restore_spinner(owner: i64, [x, y, size]: [i32; 3]) {
         log::error!("Could not update the restore spinner: {error}");
     }
 }
-
-/// Update a non-editable reader on Android's UI thread.
-pub fn selectable_reader(data: &str) {
-    call_activity_string("selectableReader", data);
-}

@@ -66,6 +66,8 @@ impl Default for ResolvedLens {
 /// What the camera does to the wall this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Wall {
+    /// Unit-scale Main View, including graphs and stashed panes.
+    pub native_main: bool,
     /// The camera's lean (yaw, pitch), radians: TypingCamera.tilt.
     pub tilt: Vec2,
     /// Off-axis dock-slide camera parallax shift (`WorkspaceView.dock_camera_shift`).
@@ -98,6 +100,7 @@ pub(super) struct Wall {
 impl Default for Wall {
     fn default() -> Self {
         Self {
+            native_main: true,
             tilt: Vec2::ZERO,
             dock_shift: Vec2::ZERO,
             frame: None,
@@ -202,7 +205,7 @@ pub(super) struct Uniforms {
     wave_params: [f32; 4],
     /// Up to 8 splash rings: x, y, radius, scaled amplitude.
     wave_rings: [[f32; 4]; 8],
-    /// ring_count, linear_light (0 = premul sRGB, 1 = sRGB-encoded premul linear), 0, 0.
+    /// ring_count, linear_light (0 = premul sRGB, 1 = sRGB-encoded premul linear), native page, 0.
     wave_meta: [u32; 4],
     /// Content gloss & rounded-shadow radius: [strength, tilt_x (rad), tilt_y (rad), corner_radius_px].
     pub(super) content_gloss: [f32; 4],
@@ -211,6 +214,28 @@ pub(super) struct Uniforms {
 }
 
 impl Wall {
+    /// The wall and its nested light pass share one texel grid. Keep the
+    /// original camera, including the extra coverage for the saddle.
+    pub(super) fn page_raster(&self, frame: gpu_canvas::Frame) -> Option<(LayerRaster, [f32; 4])> {
+        if !self.native_main || (self.tilt == Vec2::ZERO && self.curvature.abs() < 1e-6) {
+            return None;
+        }
+        let [x, y, width, height] = frame.region();
+        let region = graffitty_scene_core::adaptive_projection::native_page_region(
+            Vec2::new(width, height), self.offset * frame.backing, self.zoom,
+        )?;
+        let [left, top, w, h] = region;
+        let scale = self.zoom.recip();
+        let raster = LayerRaster {
+            // Retained ink already owns its pixel grid.
+            direct_paint: !cfg!(retained_ink),
+            extent: [(left + w).ceil() as u64, (top + h).ceil() as u64],
+            scale,
+            offset: point(ScaledPixels(left - x * scale), ScaledPixels(top - y * scale)),
+        };
+        Some((raster, region))
+    }
+
     fn has_edge_margin(&self) -> bool {
         cfg!(not(native_metal)) && self.edge_margin.is_finite() && self.edge_margin > 0.
     }
@@ -857,6 +882,7 @@ impl Desktop {
             0.
         };
         Wall {
+            native_main: self.framing == framing::FrameMode::Main && self.navigation.scale() == 1.,
             edge_shadow,
             edge_margin: camera.edge_margin,
             tilt: pose.tilt,
@@ -1071,12 +1097,17 @@ impl gpu_canvas::Pass for Surface {
             self.finish_projection(bounds, !bounds.is_empty());
             return w.paint_snapshot_source(|w| child.paint(w, cx));
         }
-        let uniforms = self.wall.uniforms(
+        let (raster, region) = match self.wall.page_raster(frame) {
+            Some((raster, region)) => (Some(raster), region),
+            None => (None, frame.region()),
+        };
+        let mut uniforms = self.wall.uniforms(
             Vec2::new(bounds.size.width.into(), bounds.size.height.into()),
-            frame.region(),
+            region,
             frame.extent().map(|n| n as f32),
         );
-        let scene = w.paint_projected_layer(bounds, |_, w| child.paint(w, cx), gpu_canvas::backend(|source, commands| {
+        uniforms.wave_meta[2] = u32::from(raster.is_some());
+        let scene = w.paint_projected_layer(bounds, raster, |_, w| child.paint(w, cx), gpu_canvas::backend(|source, commands| {
             #[cfg(native_metal)]
             { metal_pass::render(source, commands, &uniforms).map(crate::objc2_bridge::layer) }
             #[cfg(not(native_metal))]

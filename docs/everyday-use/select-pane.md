@@ -14,11 +14,13 @@ tabs within the calling window. With no flags, the calling terminal is selected.
 ## Choose a neighbor
 
 ```sh
-gft pane select -L
-gft pane select -t t3 -R
+gft pane select --side left
+gft pane select --side right:t3
 ```
 
-Use one direction: `-L`, `-D`, `-U`, or `-R`.
+Use one side: `left`, `right`, `above` or `below`. Add `:t3` to start from
+another pane. `-L`, `-D`, `-U` and `-R` are short for the four sides, and
+`-t t3` names the starting pane with them.
 Neighbors include shown floating panes in the starting tab, even outside Main View.
 Navigation stops at the edge.
 

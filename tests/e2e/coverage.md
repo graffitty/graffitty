@@ -467,6 +467,27 @@ The acceptance steps are in [gestures.md](gestures.md#ge-04--free-workspace-navi
 The shared Rust gesture tests and GPUI hold tests passed. Both mobile release targets passed Rust checks.
 Physical microphone and touch acceptance remain pending.
 
+## Hand gestures, experimental (GE-18)
+
+2027-01-01: **GE-18 has not been run.** No camera, hand or installed-app
+check was made. The app's download code installed, loaded and removed the
+model from its published address. The acceptance steps are in
+[gestures.md](gestures.md#ge-18--hand-gestures-experimental).
+
+Automated checks that passed on macOS arm64, debug profile:
+
+- Hand tracking crate: gesture rules, manifest validation, and download,
+  checksum, cancel, replace and remove against a fake server.
+- The two published model files installed from a local folder and loaded
+  in ONNX Runtime. A blank frame gave no hands.
+- GPUI unit tests for the panel, dock, palette, menu and key bindings.
+
+On a Windows 11 PC the app builds, the camera list names its camera without
+opening it, and the tracking tests load ONNX Runtime from beside the program.
+In the Ubuntu 22.04 build container the app builds, links ONNX Runtime, and
+passes 100 hand and camera tests. That computer has no camera.
+No camera was opened on any system. The camera choice was never seen on screen.
+
 ## Floating panes pause during a dock slide (UI-14, GPUI)
 
 Passed on macOS with the release wgpu renderer on 2026-12-22.
@@ -1451,6 +1472,39 @@ Metal draws the sampled outline behind the cards. Capturing that outline
 separately lets the cards keep their normal blend mode. The blur comparison
 changed 33,083 outline pixels and none of the 1,317 sampled wire pixels.
 This offscreen test measures rendering only.
+
+## Tilted Main View with a stashed graph pane, 2027-01-01
+
+[agent-graph/tilted-wire](../gpui/e2e/cases/agent-graph/tilted-wire.py) passed on macOS wgpu offscreen. Capture scale stayed at 1 before and after connection. The wire reached all eight rightmost columns.
+
+## Terminal rows while the view moves, 2027-01-01
+
+The typical change in a row's spacing from one frame to the next, in device pixels:
+
+| Where | Korean | Box lines |
+| --- | ---: | ---: |
+| Windows 11 PC, zoom, before | 1.00 | 1.00 |
+| Windows 11 PC, zoom | 0.22 | 0.03 |
+| iPhone 17 Pro simulator, zoom | 0.06 | 0.03 |
+| iPhone 17 Pro simulator, tilt | 0.08 | 0.02 |
+| Android emulator, zoom in Flat 2D | 0.20 | 0.07 |
+| Android emulator, zoom in Flat 3D | 0.32 | 0.07 |
+| Linux X11, software Vulkan, zoom, 0.0.24 | 1.00 | 1.00 |
+| Linux X11, software Vulkan, zoom | 0.12 | 0.06 |
+
+A tilt in the default Flat 3D world, 90th percentile:
+
+| Where | Korean | Box lines |
+| --- | ---: | ---: |
+| macOS wgpu, offscreen | 0.03 | 0.02 |
+| Windows 11 PC, before the page grid | 0.14 | 0.37 |
+| Windows 11 PC | 0.02 | 0.02 |
+| Linux X11, software Vulkan, before the page grid | 0.23 | 0.13 |
+| Linux X11, software Vulkan | 0.11 | 0.13 |
+| Android emulator, before the page grid, largest of 9 to 14 | 0.13 | 0.16 |
+| Android emulator, largest of 9 | 0.08 | 0.05 |
+
+Phone and Linux numbers come from screenshots. The Linux and Android zoom rows were taken before the 3D page filter of the same day. No physical phone and no Linux GPU was used. On Linux, 3 of 12 Korean zoom changes were still about half a pixel.
 
 ## Graph editing, 2026-12-21
 

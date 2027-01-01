@@ -193,13 +193,18 @@ export default class Sessions extends View {
       .when(this.pressed !== null && this.over === group.id && this.pressed !== group.id, (el) => el.child(
         div().absolute().left(0).right(0).h(2).bg(t.accent).when(fromIndex < index, (l) => l.bottom(0)).when(fromIndex > index, (l) => l.top(0))))
       .on_mouse_down("left", () => {
-        if (!group.saved) return;
         this.pressed = group.id;
         this.over = group.id;
+        this.suppressClick = false;
       })
-      .on_mouse_move((_e, cx) => {
-        const over = this.pressed !== null && group.saved ? group.id : null;
-        if (this.pressed !== null && this.over !== over) {
+      // The pressed header keeps the moves and the release of its drag; hover tells what lies under it.
+      .on_hover((on, cx) => {
+        if (this.pressed === null || (!on && this.over !== group.id)) return;
+        const from = groups.find((g) => g.id === this.pressed);
+        const over = on && (group.id === this.pressed || (group.saved && from?.saved)) ? group.id : null;
+        // A press that left its header is a drag, wherever it ends.
+        if (!on || group.id !== this.pressed) this.suppressClick = true;
+        if (this.over !== over) {
           this.over = over;
           cx.notify();
         }
@@ -208,16 +213,19 @@ export default class Sessions extends View {
         const from = this.pressed, over = this.over;
         this.pressed = null;
         this.over = null;
-        if (from !== null && over === group.id && from !== group.id) run("MoveServer", { server: from, target: group.id, before: fromIndex > index });
-        else if (from === group.id || from === null) this.fold(group.id, cx);
+        if (from === group.id && over !== null && over !== from) run("MoveServer", { server: from, target: over, before: index > groups.findIndex((g) => g.id === over) });
         cx.notify();
+      })
+      .on_click((_e, cx) => {
+        if (!this.suppressClick) this.fold(group.id, cx);
+        this.suppressClick = false;
       })
       .child(h_flex().h(28).flex_none().gap(6).items_center()
       .child(svg(ICON[group.platform] ?? "monitor.svg").size(16).flex_none())
       .child(div().flex_1().min_w(0).truncate().child(name))
       .when(group.connected || group.local, (el) => el.child(div().id(`new-${group.id}`).w(36).h(24).flex().items_center().justify_center().rounded(6).text_color(t.foreground)
         .hover((h) => h.bg(t.raised)).tooltip(tr("New session on %s").replace("%s", name))
-        .on_click((_e, cx) => { cx.stop_propagation(); run("NewSession", { server: group.id }); }).child("+")))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.pressed = null; this.over = null; if (!this.suppressClick) run("NewSession", { server: group.id }); }).child("+")))
       .child(div().size(8).rounded(4).flex_none().bg(group.connected ? t.connected : "#666873").tooltip(tr(group.connected ? "Connected" : "Not connected")))
       .child(svg(folded ? "chevron-right.svg" : "chevron-down.svg").size(12).flex_none().mx(6)))
       .when(usage, (el) => el.child(this.systemUsage(t, group)));

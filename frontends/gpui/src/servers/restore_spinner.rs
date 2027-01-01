@@ -45,7 +45,7 @@ impl Spinner {
         {
             let origin = gpui_mobile::android::graffitty::content_origin();
             let [x, y, side, _] =
-                crate::native_placement::place(bounds, bounds, origin, window.scale_factor()).clip;
+                crate::native_placement::place(bounds, origin, window.scale_factor());
             let rect = [x, y, side];
             if self.bounds.replace(Some(rect)) != Some(rect) {
                 gpui_mobile::android::graffitty::restore_spinner(self.id(), rect);

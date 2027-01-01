@@ -186,6 +186,12 @@ pub(super) fn command_rows(state: &MenuState) -> Vec<Row> {
     }
     action("View::Agents Panel", Agents, state.agents);
     action("View::Pane Status Panel", PaneStatus, state.pane_status);
+    // Hand tracking runs on desktop systems only.
+    #[cfg(hand_camera)]
+    {
+        action("View::Hand Gestures (Experimental)", HandGestures, false);
+        action("View::Act on gestures", ToggleGestureActions, false);
+    }
     action("View::Resource Monitor Panel", ResourceMonitor, state.resource_monitor);
     action("View::Messages Panel", Messages, state.messages);
     action("View::Notifications Panel", Notifications, state.notifications);
@@ -701,11 +707,13 @@ impl Desktop {
                 let expected_entity = target["entity"].as_u64();
                 let mut target = target.clone();
                 target["window"] = Value::Null;
+                let arrive = self.hand_over();
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |ui, window, cx| {
                         if expected_entity.is_some_and(|entity| entity != ui.strip_owner.as_u64()) {
                             return;
                         }
+                        arrive(ui, window, cx);
                         window.activate_window();
                         let result = ui.accept(&target, cx);
                         ui.result(result, cx);

@@ -646,13 +646,19 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
         quad.corner_radii.bottom_right == 0.0;
 
     // Fast path when the quad is not rounded and doesn't have any border.
-    // Unsnapped quads need the edge coverage below, even without either.
     if (quad.border_widths.top == 0.0 &&
             quad.border_widths.left == 0.0 &&
             quad.border_widths.right == 0.0 &&
             quad.border_widths.bottom == 0.0 &&
-            unrounded && quad.border_style != 2u) {
-        return blend_color(background_color, 1.0);
+            unrounded) {
+        if (quad.border_style != 2u) {
+            return blend_color(background_color, 1.0);
+        }
+        let pos = scene_position(input.position);
+        let lo = max(pos - vec2<f32>(0.5), quad.bounds.origin);
+        let hi = min(pos + vec2<f32>(0.5), quad.bounds.origin + quad.bounds.size);
+        let overlap = max(hi - lo, vec2<f32>(0.0));
+        return blend_color(background_color, overlap.x * overlap.y);
     }
 
     let size = quad.bounds.size;
@@ -706,10 +712,13 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
             straight_border_inner_corner_to_point.y > 0;
 
     // Whether the point is far enough inside the quad, such that the pixels are
-    // not affected by the straight border.
+    // not affected by the straight border or (for unsnapped quads) the outer edge.
     let is_within_inner_straight_border =
         straight_border_inner_corner_to_point.x < -antialias_threshold &&
-        straight_border_inner_corner_to_point.y < -antialias_threshold;
+        straight_border_inner_corner_to_point.y < -antialias_threshold &&
+        (quad.border_style != 2u ||
+            (corner_to_point.x <= -antialias_threshold &&
+             corner_to_point.y <= -antialias_threshold));
 
     // Fast path for points that must be part of the background.
     //

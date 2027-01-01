@@ -1,0 +1,4 @@
+name = "android-server-switch"
+instructions = "android-server-switch.md"
+goal = "Another server arrives with the session transition, the same panel sizes and no blank message"
+runtime = "android"

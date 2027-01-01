@@ -20,6 +20,7 @@
 | Let agents work together | [Connect agents](agents/connect-agents.md) |
 | Work on another computer | [Remote access](remote-access/index.md) |
 | Use Graffitty from scripts | [Command line](everyday-use/cli.md) |
+| Move and zoom the workspace with your hands in front of a camera | [Hand gestures (experimental)](everyday-use/hand-gestures.md) |
 
 Looking for a particular setting? See the [configuration reference](customize/configuration.md)
 and [shell and font settings](customize/server-configuration.md).

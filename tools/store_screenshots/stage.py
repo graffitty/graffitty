@@ -2,8 +2,8 @@
 
 Nothing here is the person's own. Each computer is a private session server with
 an empty home. Its shells run in an offline Podman container (the one of the demo
-videos), and its agents are `gft dev codex-mock` and `claude-mock`, which call no
-model."""
+videos), and its agents are `gft dev node-mock codex` and
+`gft dev node-mock claude`, which call no model."""
 import json
 import os
 from pathlib import Path
@@ -158,4 +158,4 @@ def agent(stage, name, provider, prompt, response, steps=()):
         "directory": "~/website", "model": model, "tip": "", "char_ms": 0, "think_ms": 100,
         "completion": {"elapsed_ms": 42000, "completed_at": "9:41 AM"},
         "turns": [{"steps": [{"ms": 100, **step} for step in steps], "response": response}]}))
-    return [str(GFT), "dev", f"{provider}-mock", "--config", str(script), "--title", name, "--prompt", prompt]
+    return [str(GFT), "dev", "node-mock", provider, "--config", str(script), "--title", name, "--prompt", prompt]

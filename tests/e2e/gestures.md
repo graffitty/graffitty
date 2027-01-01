@@ -495,3 +495,69 @@ Use a tiled tab with two or more panes and one floating pane.
    keeps its anchor. Changing the midpoint also pans the workspace.
 3. Fling into a scroll boundary and jump to a prompt during the glide.
    Momentum must leave the prompt in place until a fresh gesture.
+
+## GE-18 — Hand gestures (experimental)
+
+Run it on macOS, Windows and Linux. On Windows and Linux, open the panel from
+**View → Hand Gestures (Experimental)**: F4 is the key on a Mac only.
+
+Needs a computer with a camera and a person in front of it. A build, a unit test
+or a replayed recording is not a pass. Steps for users:
+[hand-gestures.md](../../docs/everyday-use/hand-gestures.md).
+
+### Hand model download
+
+1. Start with no `models/hand-gestures` folder in the app data directory.
+   Press F4. The panel reads **The hand model is not installed.** with the
+   download size. The camera light stays off and the system shows no camera prompt.
+2. Click **Download hand model**. Progress advances, then the camera starts.
+   Click **Cancel** during a second attempt. No partial folder remains.
+3. Go offline and download. The panel reports the failure with a reason and
+   offers **Retry**. Go online and retry.
+4. Change one byte of an installed `.onnx` file and reopen the panel. The
+   camera must not start. **Remove hand model** and download again to recover.
+5. Click **Remove hand model** while tracking. The camera stops and the
+   folder is gone.
+
+### Panel and camera
+
+1. Open Hand Gestures with F4. The bottom dock has a single header and an
+   **Experimental** badge. F5 does nothing for gestures.
+2. Fold and unfold the panel. Tracking continues while folded and the
+   workspace reclaims the space.
+3. Drag the header to a sidebar, float the panel and dock it again. Check
+   the camera controls and the live preview.
+4. Close the panel and verify the camera light goes off. Hide the docks,
+   then press F4. Tracking starts and the docks stay hidden. Show the docks
+   and check the controls appear at the saved position. Repeat with the
+   panel saved floating.
+5. Dock the panel at the bottom. The camera uses the available height and
+   keeps its aspect ratio, with the controls beside it. Narrow the panel in
+   a sidebar. The controls move below the preview and stay reachable.
+6. Switch the app language. Panel, menu and palette text is translated.
+   The marks over the hand stay in English.
+
+### Choosing a camera
+
+1. With one camera, the panel shows no camera list.
+2. Plug in a second camera. Within about two seconds the list shows
+   **Automatic** and both cameras by name. Automatic uses the built-in one.
+3. Choose the external camera. The preview changes to it. Close and reopen
+   the panel, then restart the app. It is still chosen.
+4. Unplug it while tracking. The built-in camera takes over. Plug it in
+   again. The preview returns to it.
+5. Unplug the only camera. The panel says **The camera was disconnected.**
+6. Turn camera access off in the system. The panel says where to allow it.
+7. Hold the camera open in another app. On Windows and Linux the panel says
+   **Another app is using the camera.**
+
+### Gestures
+
+1. Run each gesture in hand-gestures.md once with **Act on gestures** on.
+2. Turn **Act on gestures** off from the panel, then from the command
+   palette. The preview names each gesture and nothing moves.
+3. Point with the right hand and pinch with the left. Move apart, then open
+   the right palm while moving the left. The final pane size stays fixed
+   through release and the server reply.
+4. Carry a pane over the red bin and take the hand out of view. The pane
+   stays open. Carry it again and open the hand. It closes.

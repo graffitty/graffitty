@@ -93,6 +93,26 @@ def play(t):
     t.settle()
     inspect("panned")
 
+    t.say("Zoom in past full size and pan to free space")
+    t.action("FitToMainView")
+    t.settle()
+    t.move(middle)
+    t.pinch(1.6)
+    t.settle()
+    t.check(t.state()["view"]["scale"] > 1.2 and not strips(), "Zoomed in on the panes, no strip has room")
+    for _ in range(3):
+        left, top, width, height = boxes()[second]
+        t.pan(x + w * .45 - left - width, 0, middle)
+        t.settle()
+    shown, places = strips(), boxes()
+    t.check(t.state()["view"]["scale"] > 1.2 and second in shown, "Beside free space, the zoomed-in pane has a strip")
+    t.check(all(apart(s["box"], box) for s in shown.values() for box in places.values()), "It covers no pane")
+    t.wait(lambda: live(second), "It shows the server's CPU and memory", 20)
+    t.shot("zoomed-in")
+    t.action("FitToMainView")
+    t.settle()
+    overview()
+
     t.say("Drag a strip")
     moved, stays = address(first), address(second)
     left, top, width, height = t.rect(first)
@@ -111,6 +131,8 @@ def play(t):
     t.check(now[moved][2:] == before[moved][2:] and now[stays] == before[stays], "Its size and the other pane stay the same")
     t.shot("dragged")
     t.place(first, *before[moved])
+    t.set_tiling(True)
+    t.settle()
 
     t.say("When there is no strip")
     t.action("FitToMainView")

@@ -152,6 +152,7 @@ def switching(t):
     t.check(set(t.tab_panes(first_tab)) == {first_pane, beside}, "That tab kept its split")
     past = t.text(first_pane, scrollback=True)
     t.check("ALPHA-42" in past and all(str(n) in past for n in range(1000, 1201)), "Its shell kept all its output")
+    t.wait(lambda: t.elements(f"terminal-surface-{first_pane}"), "Its first pane is painted", quiet=True)
     t.click(f"terminal-surface-{first_pane}")
     t.run("echo kept-$KEPT", first_pane, "kept-yes")
     t.click(f"tab-{tab}")
@@ -160,9 +161,9 @@ def switching(t):
 
 
 def metrics(t):
-    """How much is written where a zoomed-out pane's CPU and RAM are: above it, right of their icons."""
+    """How much is written where a zoomed-out pane's CPU and RAM are: left of it, right of their icons."""
     box = t.find(f"pane-{t.state()['pane']}").visible
-    picture = t.pixels(t.capture(), (box[0] + 16, box[1] - 34, 30, 30)).convert("L")
+    picture = t.pixels(t.capture(), (box[0] - 30, box[1] + 24, 24, 40)).convert("L")
     return sum(picture.histogram()[150:]) / (picture.width * picture.height)
 
 

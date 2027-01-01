@@ -595,3 +595,15 @@ fn numbered_tab_and_session_step_shortcuts_resolve_on_all_platforms_while_plain_
         );
     }
 }
+
+#[test]
+fn hand_gestures_take_f4_on_macos_only_and_acting_has_no_default_key() {
+    for os in Platform::ALL {
+        let defaults = default_bindings(os);
+        let resolved = InputConfig::default().resolve(os, &defaults).unwrap();
+        let expected = (os == Platform::Macos).then_some(Action::HandGestures);
+        assert_eq!(resolved.action_for(&key("F4", os)), expected, "{os:?}");
+        assert_eq!(resolved.action_for(&key("F5", os)), None, "{os:?}");
+        assert!(!defaults.contains_key(&Action::ToggleGestureActions), "{os:?}");
+    }
+}

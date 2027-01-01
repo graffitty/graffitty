@@ -36,6 +36,74 @@ impl From<bool> for PaddedBool32 {
     }
 }
 
+/// Rasterize a projected layer at a different density without changing
+/// layout, hit regions or the window-space operations saved for replay.
+#[derive(Clone, Copy)]
+pub struct LayerRaster {
+    /// Size of the offscreen target in texels.
+    pub extent: [u64; 2],
+    /// Snap direct drawing to this grid before the scene is projected.
+    pub direct_paint: bool,
+    /// Texels per device pixel.
+    pub scale: f32,
+    /// Position of the window origin in the target, in texels.
+    pub offset: Point<ScaledPixels>,
+}
+
+impl LayerRaster {
+    pub(crate) fn apply(self, scene: &mut Scene) {
+        let scale = self.scale;
+        let position = |p: Point<ScaledPixels>| p * scale + self.offset;
+        let bounds = |b: &mut Bounds<ScaledPixels>| {
+            b.origin = position(b.origin);
+            b.size = b.size.map(|v| v * scale);
+        };
+        // Change the draw buffers only. Snapshot operations and fallback
+        // replay still describe the fitted scene in window pixels.
+        macro_rules! transform {
+            ($items:expr, $item:ident, $extra:block) => {
+                for $item in &mut $items {
+                    bounds(&mut $item.bounds);
+                    bounds(&mut $item.content_mask.bounds);
+                    $extra
+                }
+            };
+        }
+        transform!(scene.quads, q, {
+            q.corner_radii *= scale;
+            q.border_widths *= scale;
+        });
+        transform!(scene.shadows, s, {
+            bounds(&mut s.element_bounds);
+            s.blur_radius *= scale;
+            s.corner_radii *= scale;
+            s.element_corner_radii *= scale;
+        });
+        transform!(scene.underlines, u, { u.thickness *= scale; });
+        transform!(scene.paths, path, {
+            for vertex in &mut path.vertices {
+                vertex.xy_position = position(vertex.xy_position);
+                bounds(&mut vertex.content_mask.bounds);
+            }
+        });
+        let matrix = |m: &mut TransformationMatrix| {
+            // Conjugate the sprite transform by the change of coordinates.
+            let [x, y] = [self.offset.x.0, self.offset.y.0];
+            for i in 0..2 {
+                let [a, b] = m.rotation_scale[i];
+                m.translation[i] = m.translation[i] * scale + ([x, y][i] - a * x - b * y);
+            }
+        };
+        transform!(scene.monochrome_sprites, s, { matrix(&mut s.transformation); });
+        transform!(scene.subpixel_sprites, s, { matrix(&mut s.transformation); });
+        transform!(scene.polychrome_sprites, s, { s.corner_radii *= scale; });
+        transform!(scene.surfaces, s, {
+            bounds(&mut s.clip);
+            s.corner_radii *= scale;
+        });
+    }
+}
+
 #[derive(Default)]
 #[expect(missing_docs)]
 pub struct Scene {

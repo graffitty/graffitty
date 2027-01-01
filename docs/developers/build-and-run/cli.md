@@ -47,9 +47,9 @@ mise run dev
 
 | Command | Behavior |
 | --- | --- |
-| `gft dev slack-send-demo` | Slack form with simulated delivery; no credentials or network |
-| `gft dev codex-mock`, `gft dev claude-mock` | Scripted agent terminals without model calls |
-| `gft dev systemone-mock` | Production routing UI with scripted decisions |
+| `gft dev node-mock slack-send` | Slack form with simulated delivery; no credentials or network |
+| `gft dev node-mock claude`, `codex` or `agy` | Scripted agent terminals without model calls |
+| `gft dev node-mock systemone` | Production routing UI with scripted decisions |
 
 See [agent playback](../automation-and-extensions/agent-playback.md) for scenarios. Agent mocks execute configured commands only when `--real-tool-calling` is enabled.
 

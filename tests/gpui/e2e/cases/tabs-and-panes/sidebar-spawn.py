@@ -13,7 +13,7 @@ touch = runpy.run_path(str(Path(__file__).parents[1] / "android-simulated/_touch
 SCRIPT = f"""
 if ! test -f "$HOME/probe"; then exec /bin/sh; fi
 stty size > "$HOME/grid-$$"
-exec "{GFT}" dev claude-mock --prompt x --think-ms 0 --char-ms 0
+exec "{GFT}" dev node-mock claude --prompt x --think-ms 0 --char-ms 0
 """
 SETUP = {"shell": None, "server_config": f"""[terminal]
 shell_integration = false

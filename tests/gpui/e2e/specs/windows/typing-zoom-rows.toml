@@ -1,0 +1,11 @@
+platforms = ["windows"]
+name = "typing-zoom-rows"
+instructions = "typing-zoom-rows.md"
+goal = "Keep terminal rows evenly spaced while typing zooms the camera in 2D and 3D on Windows"
+verify = "visual_continuity"
+tool_budget = 80
+turn_timeout_seconds = 240
+
+[[stages]]
+name = "Type in Korean and box lines while the view zooms"
+tools = []

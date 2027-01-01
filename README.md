@@ -66,9 +66,7 @@ Download the APK from [Releases](https://github.com/graffitty/graffitty/releases
 
 ### iOS
 
-1. Install [TestFlight](https://apps.apple.com/app/testflight/id899247664) on your iPhone or iPad.
-2. Open the [Graffitty invitation](https://testflight.apple.com/join/bhMwkkEg) on that device. Tap **Accept**, then **Install**.
-3. If TestFlight asks for a code, skip the prompt and [open the invitation again](https://testflight.apple.com/join/bhMwkkEg).
+Install [Graffitty from the App Store](https://apps.apple.com/app/id6846353373) on your iPhone or iPad.
 
 ### Remote server
 

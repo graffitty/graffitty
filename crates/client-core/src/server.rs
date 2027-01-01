@@ -815,6 +815,7 @@ mod owner_lock_tests {
     fn a_restarting_server_hands_the_launch_to_its_successor() {
         use super::ipc::{Packet, Peer};
         let (dir, launch) = fixture();
+        std::fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         let path = dir.path().join("server.json");
         let publish = |pid: u32, socket: &std::path::Path| {
             let local = serde_json::json!({"url": format!("ipc://{}", socket.display()), "token":"fixture"});

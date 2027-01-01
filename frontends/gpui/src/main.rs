@@ -34,6 +34,12 @@ mod context_menu;
 mod desktop_pointer;
 mod desktop_text;
 mod dictation;
+mod hand_camera;
+mod hands;
+mod hand_carry;
+mod hand_motion;
+mod hand_monitor;
+mod hand_panel;
 mod direct_touch;
 mod dock;
 mod dock_slide;
@@ -293,6 +299,10 @@ struct Desktop {
     last_pane_by_tab: BTreeMap<u64, u64>,
     dictation: dictation::Dictation,
     draft_touch: touch_field::DraftTouch,
+    hands: hands::Panel,
+    hand_carry: hand_carry::Carry,
+    hand_motion: hand_motion::Motion,
+    hand_monitors: hand_monitor::Monitors,
     toasts: notifications::Toasts,
     touch: touch::Controls,
     direct_touch: direct_touch::DirectTouch,
@@ -2579,6 +2589,8 @@ impl Desktop {
                 .and_then(|(id, area)| Some(self.state.layout.tabs.get_mut(&id)?.arrange(area)))
                 .unwrap_or_default();
             self.main_size.arranged = arranged_area;
+            // A hand resize keeps its preview through layout updates.
+            self.keep_hand_resize(arranged_area);
             if let Some(motion) = &self.drop_motion {
                 motion.advance(&mut self.pane_rects);
             }
@@ -3934,6 +3946,7 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.poll_hands(window, cx);
         self.offscreen_terminals.clear();
         // One time for this frame's fit and dock slide, so the zoom, status
         // strips, graph, panes and docks all show the same moment.
@@ -4415,6 +4428,8 @@ impl Render for Desktop {
         }
         // Android system trace (Perfetto): this frame's tab layers, once.
         let layers_trace = tab_transition::TraceScope::frame_layers(tab_transitioning);
+        #[cfg(feature = "e2e")]
+        self.mod_panels.borrow().drawn_strips.borrow_mut().clear();
         for (id, old, ratio, opacity, depth_blur) in tabs.into_iter().flatten() {
             let Some(area) = (if let Some(old) = old { Some(old.area) } else { self.tab_area(id) }) else { continue };
             // A leaving or fading tab: its panes, as laid out when it left.
@@ -4815,8 +4830,8 @@ impl Render for Desktop {
             let mut behind = Vec::<AnyElement>::new();
             // Header buttons of the panes drawn so far, in window pixels.
             let mut lower_buttons = Vec::<[f32; 4]>::new();
-            let flight_center = center;
-            let center = if self.terminal_world().has_3d_wall() && active_flight.is_some() {
+            // The sheet's own centre. `center` stays the window's, which both tabs zoom about.
+            let sheet_center = if self.terminal_world().has_3d_wall() && active_flight.is_some() {
                 center
             } else {
                 [ox + area[2] * scale * 0.5, oy + area[3] * scale * 0.5]
@@ -5409,7 +5424,7 @@ impl Render for Desktop {
                     // A moved Expand: the covered tiles below, then each sheet
                     // in its own filter (the old one frosts, the new one clears).
                     if !behind.is_empty() {
-                        layer = layer.child(expansion::background(std::mem::take(&mut behind), blur, true, center, camera.scale, cover, self.pane_fill));
+                        layer = layer.child(expansion::background(std::mem::take(&mut behind), blur, true, sheet_center, camera.scale, cover, self.pane_fill));
                     }
                     if focus == Some(id) && let Some(glow) = raised_glow.take() {
                         layer = layer.child(glow);
@@ -5420,7 +5435,7 @@ impl Render for Desktop {
                     sheet.push(pane.into_any_element());
                     if covered { sheet.push(sheet_rect(visual).occlude().into_any_element()); }
                     sheet.extend(covered_header);
-                    layer = layer.child(expansion::background(sheet, depth, true, center, camera.scale, sheet_cover, self.pane_fill));
+                    layer = layer.child(expansion::background(sheet, depth, true, sheet_center, camera.scale, sheet_cover, self.pane_fill));
                 } else if covered || (typing_depth && Some(id) != typing) {
                     // A backdrop inside the filter texture samples only that
                     // capture, not the world. Keep the world glass outside it.
@@ -5432,7 +5447,7 @@ impl Render for Desktop {
                     behind.extend(covered_header);
                 } else {
                     if !behind.is_empty() && (expanded == Some(id) || typing_depth) {
-                        layer = layer.child(expansion::background(std::mem::take(&mut behind), blur, expanded.is_some(), center, camera.scale, cover, self.pane_fill));
+                        layer = layer.child(expansion::background(std::mem::take(&mut behind), blur, expanded.is_some(), sheet_center, camera.scale, cover, self.pane_fill));
                     }
                     if focus == Some(id) && let Some(glow) = raised_glow.take() {
                         layer = layer.child(glow);
@@ -5480,7 +5495,7 @@ impl Render for Desktop {
                 }
             }
             if !behind.is_empty() {
-                layer = layer.child(expansion::background(behind, blur, expanded.is_some(), center, camera.scale, cover, self.pane_fill));
+                layer = layer.child(expansion::background(behind, blur, expanded.is_some(), sheet_center, camera.scale, cover, self.pane_fill));
             }
             if layered_transition {
                 let (layer_strips, layer_fade, layer_rects) = match (old, leaving.as_ref(), leaving_strips.as_ref()) {
@@ -5545,7 +5560,7 @@ impl Render for Desktop {
                 // its graph zooms and fades with it, unblurred, over its blurred outlines
                 // and behind the panes (TabTransition2D z -1 tree order).
                 Some(frame) if frame.show_live && old.is_none() => {
-                    world = world.children(sharp_indicators.take()).children(sharp_graph.take()).child(frame.zoom(layer, flight_center));
+                    world = world.children(sharp_indicators.take()).children(sharp_graph.take()).child(frame.zoom(layer, center));
                 }
                 // Fly Away and In's arriving outlines, then graph, fade in beneath the
                 // covered sheet and the flying letters (painted last).
@@ -5668,13 +5683,16 @@ impl Render for Desktop {
         // inside `world.present` / `warp_canvas` (WorkspaceView: `canvas_root`).
         world = world.child(self.direct_touch_layer(cx));
         let strip_area = live_area;
-        let want = strip_area.is_some_and(|area| pane_header::show_status_strip(self.deliberate_scale(window, area)))
+        let enabled = strip_area.is_some()
             && self
                 .settings
                 .mods
                 .get("pane-strip")
                 .is_some_and(|s| s.enabled != Some(false));
-        self.strips_want_samples = want;
+        // Ask for CPU and memory only while a strip shows them. A moving view
+        // can hide its strips for a moment, so only a settled one stops asking.
+        let moving = layered_transition || self.glide.is_some() || self.fit_motion.is_some();
+        self.strips_want_samples = enabled && (!strips.is_empty() || (moving && self.strips_want_samples));
         self.sync_resource_subscription(cx);
         if !layered_transition
             && let (Some(area), Some(proj)) = (strip_area, live_projection)
@@ -5704,7 +5722,7 @@ impl Render for Desktop {
         // captured once and `flat_snapshot` keeps the clean pre-projection scene.
         let wall_owns_canvas = wall_3d && (scenery_shade.is_none() || !wall.at_rest());
         let world_canvas = if wall_owns_canvas {
-            effects::warp_canvas(world.size_full().into_any_element(), None, world_light.take())
+            effects::warp_canvas(world.size_full().into_any_element(), None, world_light.take(), Some(wall))
         } else {
             world.size_full().into_any_element()
         };
@@ -5735,7 +5753,7 @@ impl Render for Desktop {
             .on_scroll(cx.listener(Self::canvas_scroll))
             .child(match scenery_shade.filter(|_| !wall_owns_canvas) {
                 Some(shade) => effects::warp_scenery_canvas(presented, sheet_warp, world_light, shade, self.flat_snapshot.clone()),
-                None => effects::warp_canvas(presented, sheet_warp, world_light),
+                None => effects::warp_canvas(presented, sheet_warp, world_light, None),
             });
         for button in [MouseButton::Middle, MouseButton::Right] {
             workspace = workspace.on_mouse_down(
@@ -6056,6 +6074,7 @@ impl Render for Desktop {
                     root.child(self.empty_slot_menu(anchor, slot, at, cx))
                 })
                 .children(self.mod_overlays(window, cx))
+                .children(self.hand_bin(window))
                 .when(self.editor.is_some(), |root| {
                     root.child(self.editor_dialog(window, cx))
                 })
@@ -7593,7 +7612,10 @@ fn desktop_window(
                     }
                     if win.is_window_active() {
                         #[cfg(any(target_os = "ios", target_os = "android"))]
-                        servers::home::note_viewed(win, cx);
+                        {
+                            servers::home::note_viewed(win, cx);
+                            ui.follow_docks(win, cx);
+                        }
                         #[cfg(target_os = "android")]
                         { ui.dictation_blur = None; }
                         if ui.reconnecting {
@@ -7642,6 +7664,8 @@ fn desktop_window(
                             &mut ui.messages.menu,
                         );
                         ui.cancel_browser_presentation_focus();
+                        // A hand carry is put down, not rolled back.
+                        ui.hand_blur(win, cx);
                         ui.cancel_drag_on_blur(cx);
                         // A terminal drag ends with the focus, releasing a program's button.
                         let released = ui.cancel_terminal_pointer();
@@ -7863,6 +7887,10 @@ fn desktop_window(
                     composition: Default::default(),
                     dictation: Default::default(),
                     draft_touch: Default::default(),
+                    hands: Default::default(),
+                    hand_carry: Default::default(),
+                    hand_motion: Default::default(),
+                    hand_monitors: Default::default(),
                     toasts: Default::default(),
                     touch,
                     direct_touch: Default::default(),
@@ -8195,7 +8223,7 @@ fn desktop_window(
                 set_live_blur(window, config.as_ref(), true);
             }
             #[cfg(windows)]
-            window_frame::round_corners(window, false);
+            window_frame::round_corners(window);
             cx.new(|cx| build(window, cx))
         })?,
     };

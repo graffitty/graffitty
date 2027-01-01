@@ -9,7 +9,7 @@ Keep the scenarios current when changing related behavior.
 | File | Coverage |
 | --- | --- |
 | [input.md](input.md) | IME composition, SwiftKey toolbar, Enter, deletion, keys, modifier-click, lag |
-| [gestures.md](gestures.md) | Scroll and pinch ownership, workspace navigation, menu and terminal gestures |
+| [gestures.md](gestures.md) | Scroll and pinch ownership, workspace navigation, menu and terminal gestures, hand gestures (experimental) |
 | [controls.md](controls.md) | Compact key strip, floating placement, keyboard cycles, drag, popups |
 | [displays.md](displays.md) | Subtabs, independent windows and camera state on Android, DeX and desktop |
 | [coverage.md](coverage.md) | Existing test entry points, evidence requirements, outstanding validation |

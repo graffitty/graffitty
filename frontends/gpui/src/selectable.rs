@@ -11,8 +11,6 @@
 //!
 //! The hold reads raw contacts beside GPUI's touch recognizer, which still
 //! taps and scrolls; a hold takes the finger from it (`Window::cancel_touch`).
-#[cfg(target_os = "android")]
-pub(crate) mod android;
 
 use super::*;
 use graffitty_terminal_core::text_words::{self, Position};
@@ -95,8 +93,6 @@ pub(crate) enum Contact {
 
 #[derive(Default)]
 pub(crate) struct Selectable {
-    #[cfg(target_os = "android")]
-    reader_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     selection: Option<TextSelection>,
     line_click: text_words::LineClick,
     hold: Option<Hold>,
@@ -593,24 +589,6 @@ impl Desktop {
         .detach();
     }
 
-    #[cfg(target_os = "android")]
-    pub(super) fn native_reader(&self, view: TextView) -> Option<&'static str> {
-        let bounds = self.selectable_ref(view)?.reader_bounds.get();
-        if self.touch.menu_over(bounds) || self.notice_over(bounds)
-            || self.popup_menus.borrow().covers_native_field(self.host_window.window_id())
-            || self.editor.is_some() || self.palette.open || self.pending_close.is_some()
-        {
-            return None;
-        }
-        match view {
-            TextView::Dialog => Some("dialog"),
-            TextView::Messages if !self.dialog_over_input() && self.menu_items().is_none()
-                && !self.history_open() && !self.tab_menu.open
-                && !self.mod_popup_over(bounds) => Some("messages"),
-            _ => None,
-        }
-    }
-
     /// `text` as a SelectableText with its Copy / Select All menu: the caller
     /// sizes and scrolls the returned element.
     pub(super) fn selectable_text(&self, view: TextView, id: impl Into<ElementId>, text: String, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -659,10 +637,6 @@ impl Desktop {
             (TextView::Notice(_), _) => "notification-history".into(),
             (TextView::Delivery(_), _) => "graph-history-rows".into(),
         };
-        #[cfg(target_os = "android")]
-        let native = self.native_reader(view).map(|kind| {
-            android::reader(kind, typed.to_string(), key.as_str() == "graffitty-log")
-        });
         let key_moved = key.clone();
         let touch_list = self.lists.get(&key, false);
         let owner = cx.weak_entity();
@@ -772,12 +746,6 @@ impl Desktop {
                     match shortcut {
                         TextShortcut::Copy => ui.copy_selectable(view, &typed, cx),
                         TextShortcut::SelectAll => {
-                            #[cfg(target_os = "android")]
-                            if let Some(kind) = ui.native_reader(view) {
-                                android::action(kind, false, &typed);
-                                cx.stop_propagation();
-                                return;
-                            }
                             ui.own_selectable(view, cx).select_all(&typed);
                             cx.notify();
                         }
@@ -785,15 +753,6 @@ impl Desktop {
                 }
                 cx.stop_propagation();
             }));
-        #[cfg(target_os = "android")]
-        let container = container.when_some(self.selectable_ref(view), |container, model| {
-            let last = model.reader_bounds.clone();
-            container.child(canvas(|_, _, _| (), move |bounds, _, _, _| last.set(bounds)).absolute().inset_0())
-        });
-        #[cfg(target_os = "android")]
-        if let Some(native) = native {
-            return container.child(native);
-        }
         container.child(
                 div()
                     .relative()
@@ -917,10 +876,6 @@ impl Desktop {
 
     /// Copies `view`'s selected text, or all of `text` when nothing is selected.
     pub(super) fn copy_selectable(&self, view: TextView, text: &str, cx: &mut Context<Self>) {
-        #[cfg(target_os = "android")]
-        if let Some(kind) = self.native_reader(view) {
-            return android::action(kind, true, text);
-        }
         let copied = self.selectable_ref(view).map_or_else(|| text.to_owned(), |s| s.copy_text(text));
         if !copied.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(copied));

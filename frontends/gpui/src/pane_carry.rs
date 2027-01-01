@@ -132,17 +132,12 @@ impl Desktop {
 
     fn draw_carried(&mut self, carried: &Carried, held: &Held, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let (scale, ox, oy) = carried.projection;
-        let zoom = carried.navigation_zoom.max(0.01);
         let top = self.tab_bar_height();
         let view = window.viewport_size();
         let viewport = [f32::from(view.width).max(1.), (f32::from(view.height) - top).max(1.)];
         let owners: Vec<_> = carried.panes.iter().map(|(key, rect)| (key.clone(), carried.screen(*rect))).collect();
-        let mut strips = if pane_header::show_status_strip(zoom) {
-            let kept = held.panes.iter().filter_map(|(&id, pane)| Some((id, pane.strip.clone()?))).collect();
-            self.carried_strips(window, &owners, [0., 0., viewport[0], viewport[1]], &kept)
-        } else {
-            Vec::new()
-        };
+        let kept = held.panes.iter().filter_map(|(&id, pane)| Some((id, pane.strip.clone()?))).collect();
+        let mut strips = self.carried_strips(window, &owners, [0., 0., viewport[0], viewport[1]], &kept);
         strips.retain(|(key, ..)| !pane_id::parse(key).is_some_and(|id| self.is_browser_presenting(id)));
         let [wires, reroutes] = self.carried_wires(carried, window);
         let mut layer = div().id("carried-panes").absolute().inset_0().child(wires);

@@ -389,42 +389,6 @@ public final class GraffittyActivity extends NativeActivity {
             .build();
     }
 
-    private final LinkedHashMap<Long, SelectableReader> readers = new LinkedHashMap<>();
-
-    public void selectableReader(String data) {
-        runOnUiThread(() -> {
-            if (isDestroyed()) return;
-            try {
-                org.json.JSONObject state = new org.json.JSONObject(data);
-                android.widget.FrameLayout host = findViewById(android.R.id.content);
-                if (state.has("remove")) {
-                    SelectableReader old = readers.remove(state.getLong("remove"));
-                    if (old != null) host.removeView(old);
-                    return;
-                }
-                String kind = state.getString("kind");
-                if (state.has("copy")) {
-                    SelectableReader active = null;
-                    for (SelectableReader view : readers.values()) {
-                        if (kind.equals(view.kind)) active = view;
-                    }
-                    SelectableReader.action(this, active, state);
-                    return;
-                }
-                long owner = state.getLong("owner");
-                SelectableReader reader = readers.get(owner);
-                if (reader == null) {
-                    reader = new SelectableReader(this, kind);
-                    readers.put(owner, reader);
-                    host.addView(reader);
-                }
-                reader.update(host, state);
-            } catch (org.json.JSONException error) {
-                Log.e("graffitty", "Invalid reader state");
-            }
-        });
-    }
-
     private android.widget.ProgressBar restoreProgress;
     private long restoreOwner;
 

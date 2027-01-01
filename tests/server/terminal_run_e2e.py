@@ -70,7 +70,7 @@ def main():
             client.has_output(root, "FREE_DONE")
             free = int(json.loads((tmp / "free.json").read_text())["result"]["pane"][1:])
             client.until(lambda: any(p["id"] == free and p["rect"] == [40.0, 900.0, 600.0, 300.0] for p in client.topology["panes"]))
-            client.text(root, f'"$GRAFFITTY_BIN" pane place --target t{free} --side below --of t{child} > {tmp}/place.json; echo PLACE_DONE\r')
+            client.text(root, f'"$GRAFFITTY_BIN" pane place --target t{free} --side below:t{child} > {tmp}/place.json; echo PLACE_DONE\r')
             client.has_output(root, "PLACE_DONE")
             placed = json.loads((tmp / "place.json").read_text())
             assert "result" in placed, placed

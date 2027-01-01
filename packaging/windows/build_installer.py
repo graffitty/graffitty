@@ -10,9 +10,13 @@ import shutil
 import struct
 import subprocess
 
+from stage_onnx import CRT, FILES
+
 ROOT = Path(__file__).resolve().parents[2]
 REQUIRED = (
     "Graffitty.exe",
+    *FILES.values(),
+    *CRT,
     "tools/gft.exe",
     "tools/gft-gui.cmd",
     "tools/conpty.dll",

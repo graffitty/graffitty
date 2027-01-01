@@ -1068,12 +1068,13 @@ pub(crate) fn warp_canvas(
     canvas: AnyElement,
     warp: Option<SheetWarp>,
     light: Option<WorldLight>,
+    wall: Option<crate::flat_world::Wall>,
 ) -> AnyElement {
     let light = light.unwrap_or_default();
     if warp.is_none() && light.is_empty() {
         return canvas;
     }
-    WarpedCanvas(canvas, warp, light, None).into_any_element()
+    WarpedCanvas(canvas, warp, light, None, wall).into_any_element()
 }
 
 /// Scenery worlds: [`warp_canvas`] that also shades the sheet's own ink
@@ -1087,10 +1088,10 @@ pub(crate) fn warp_scenery_canvas(
     shade: sheet_shade::SceneryShade,
     kept: crate::flat_world::Snapshot,
 ) -> AnyElement {
-    WarpedCanvas(canvas, warp, light.unwrap_or_default(), Some((shade, kept))).into_any_element()
+    WarpedCanvas(canvas, warp, light.unwrap_or_default(), Some((shade, kept)), None).into_any_element()
 }
 
-struct WarpedCanvas(AnyElement, Option<SheetWarp>, WorldLight, Option<(sheet_shade::SceneryShade, crate::flat_world::Snapshot)>);
+struct WarpedCanvas(AnyElement, Option<SheetWarp>, WorldLight, Option<(sheet_shade::SceneryShade, crate::flat_world::Snapshot)>, Option<crate::flat_world::Wall>);
 
 fn spark_logical_bounds(instances: &[sparks::Instance]) -> Option<[f32; 4]> {
     graffitty_scene_core::effects::spark_bounds(instances.iter().map(|instance| {
@@ -1127,7 +1128,7 @@ impl Element for WarpedCanvas {
         self.0.prepaint(w, cx);
     }
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), w: &mut Window, cx: &mut App) {
-        let Self(child, warp, light, shade) = self;
+        let Self(child, warp, light, shade, wall) = self;
         let target = bounds.intersect(&w.content_mask().bounds);
         if target.is_empty() {
             return child.paint(w, cx);
@@ -1150,23 +1151,31 @@ impl Element for WarpedCanvas {
             Some(warp) => (Some(&warp.wave), Bounds::new(warp.grid, bounds.size), warp.scale),
             None => (None, bounds, 1.),
         };
-        #[cfg_attr(not(native_metal), allow(unused_mut))]
         let mut uniforms = sheet_warp::Uniforms::new(wave, grid, target, backing, scale);
-        // Scenery worlds exist only on wgpu, so native Metal never shades here.
+        // Composite lights on the same grid as the final page. Map the
+        // padded image back to logical bounds for the parent and snapshots.
+        let raster = wall.as_ref().and_then(|wall| {
+            wall.page_raster(crate::gpu_canvas::Frame { bounds, backing }).map(|(r, _)| r)
+        });
+        let (target, bounds, backing) = if let Some(r) = raster {
+            let [width, height] = r.extent.map(|n| n as f32);
+            uniforms.output = [0., 0., width, height];
+            let density = backing * r.scale;
+            let origin = r.offset.map(|v| px(-v.0 / density));
+            let output = Bounds::new(origin, size(px(width / density), px(height / density)));
+            (output, Bounds::new(bounds.origin - origin, bounds.size), density)
+        } else {
+            (target, bounds, backing)
+        };
         #[cfg(native_metal)]
-        let _ = &shade;
-        #[cfg(native_metal)]
-        w.paint_filtered_layer(
-            target,
-            None,
-            |_, w| child.paint(w, cx),
-            crate::objc2_bridge::filter(|texture, commands| uniforms.filter(texture, commands, &light.sparks, bounds, backing, 1.)),
-        );
+        let filter = crate::objc2_bridge::filter(|texture, commands| {
+            uniforms.filter(texture, commands, &light.sparks, bounds, backing, 1.)
+        });
         #[cfg(not(native_metal))]
-        {
+        let filter = {
             let world_origin = [f32::from(bounds.left()) * backing, f32::from(bounds.top()) * backing];
             let shading = shade.as_ref().map_or([[0.; 4]; 2], |(shade, _)| shade.uniforms(bounds, backing));
-            let filter = |texture: &gpui::LayerTexture, commands: &mut dyn std::any::Any| {
+            move |texture: &gpui::LayerTexture, commands: &mut dyn std::any::Any| {
                 sheet_warp::filter(
                     &uniforms,
                     commands.downcast_mut::<gpui_wgpu::LayerCommands>()?,
@@ -1177,12 +1186,15 @@ impl Element for WarpedCanvas {
                     backing,
                     shading,
                 )
-            };
-            match shade {
-                // One surface on screen: keep its source for session departures.
-                Some((_, kept)) => kept.keep(w.paint_projected_layer(target, |_, w| child.paint(w, cx), filter)),
-                None => w.paint_filtered_layer(target, None, |_, w| child.paint(w, cx), filter),
             }
+        };
+        match shade {
+            // One surface on screen: keep its source for session departures.
+            Some((_, kept)) => kept.keep(w.paint_projected_layer(target, None, |_, w| child.paint(w, cx), filter)),
+            None if raster.is_some() => {
+                w.paint_projected_layer(target, raster, |_, w| child.paint(w, cx), filter);
+            }
+            None => w.paint_filtered_layer(target, None, |_, w| child.paint(w, cx), filter),
         }
     }
 }
@@ -2458,8 +2470,36 @@ fn plain_raster(
     Some((extent, super::terminal_cache::grid_bounds(extent, backing)))
 }
 
+/// The largest source scale up to `scale` whose rows, `pitch` points apart,
+/// start on whole texels. This scale follows the camera, so fractional rows
+/// would each round their own way in every frame of a zoom, and shake.
+#[cfg(any(retained_ink, test))]
+fn whole_rows(scale: f32, pitch: f32) -> f32 {
+    let rows = (scale * pitch).floor();
+    if rows >= 1. { rows / pitch } else { scale }
+}
+
+#[cfg(test)]
+mod whole_rows_tests {
+    use super::whole_rows;
+
+    #[test]
+    fn a_size_limited_terminal_keeps_every_row_on_whole_texels_through_a_zoom() {
+        for step in 0..400 {
+            let (pitch, budget) = (18.5 * (1. + step as f32 * 0.002), 2.37 - step as f32 * 0.001);
+            let scale = whole_rows(budget, pitch);
+            assert!(scale <= budget && scale > budget * 0.95, "{scale} of {budget}");
+            for row in 0..60 {
+                let top = row as f32 * pitch * scale;
+                assert!((top - top.round()).abs() < 0.01, "row {row} starts at {top}");
+            }
+        }
+        assert_eq!(whole_rows(0.01, 18.), 0.01, "rows under one texel keep their scale");
+    }
+}
+
 #[cfg(retained_ink)]
-fn viewport_raster(bounds: Bounds<Pixels>, scale: f32, window: &Window) -> Option<ViewportRaster> {
+fn viewport_raster(bounds: Bounds<Pixels>, scale: f32, pitch: f32, window: &Window) -> Option<ViewportRaster> {
     let backing = window.scale_factor();
     let view = window.viewport_size();
     let clip = window.content_mask().bounds.intersect(&Bounds::new(point(px(0.), px(0.)), view));
@@ -2473,9 +2513,9 @@ fn viewport_raster(bounds: Bounds<Pixels>, scale: f32, window: &Window) -> Optio
     let width = f32::from(grid.right() - clip.left()).ceil();
     let height = f32::from(grid.size.height).ceil();
     let native = super::terminal::glyph_strike(backing * scale);
-    let source_scale = (native / scale)
-        .min(8189. / width.max(height))
+    let budget = (8189. / width.max(height))
         .min((4_000_000. / ((width + 3.) * (height + 3.))).sqrt());
+    let source_scale = if budget < native / scale { whole_rows(budget, pitch) } else { native / scale };
     Some(ViewportRaster { backing, clip, grid, native, source_scale })
 }
 
@@ -2504,11 +2544,12 @@ pub(crate) fn paint_terminal_viewport(
     plain_grid: Option<([u16; 2], [f32; 2])>,
     mut fx: Paint,
     scale: f32,
+    pitch: f32,
     window: &mut Window,
     mut paint: impl FnMut(std::ops::Range<usize>, &Paint, Bounds<Pixels>, f32, &mut Window),
 ) {
     let Some(ViewportRaster { backing, clip, grid, native, source_scale }) =
-        viewport_raster(bounds, scale, window) else { return };
+        viewport_raster(bounds, scale, pitch, window) else { return };
     // A matching density still needs a pane-local texture if the two texel
     // grids have different origins. Preserve its phase through the world pass.
     let fractional_origin = [bounds.left(), bounds.top()].into_iter().any(|edge| {

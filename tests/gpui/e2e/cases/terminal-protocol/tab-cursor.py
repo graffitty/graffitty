@@ -41,10 +41,10 @@ def play(t):
     t.wait(lambda: "focus probe" in t.text(), "The program requests focus reports")
     # Ask for a blinking block before each mock. The focus probe uses a steady block.
     t.select_tab(1)
-    t.type(f"printf '\\033[1 q'; '{GFT}' dev codex-mock", enter=True)
+    t.type(f"printf '\\033[1 q'; '{GFT}' dev node-mock codex", enter=True)
     t.wait(lambda: "Ask Codex" in t.text(), "Codex mock starts")
     t.select_tab(2)
-    t.type(f"printf '\\033[1 q'; '{GFT}' dev claude-mock", enter=True)
+    t.type(f"printf '\\033[1 q'; '{GFT}' dev node-mock claude", enter=True)
     t.wait(lambda: "? for shortcuts" in t.text(), "Claude mock starts")
     for index, name in [(1, "codex"), (2, "claude")]:
         t.wait(cursor, "The active prompt has a painted cursor")

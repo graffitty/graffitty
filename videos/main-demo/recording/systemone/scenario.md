@@ -6,7 +6,7 @@ and subtitles. Keep the chapter short: it shows one prompt being routed.
 
 Everything is prepared off camera: Claude and Codex mocks are running, and
 Manual Prompt and SystemOne are launched in their panes. The recording shell maps
-SystemOne to `gft dev systemone-mock`, which shares the production form and graph
+SystemOne to `gft dev node-mock systemone`, which shares the production form and graph
 runtime; only its Decisions responses are scripted. SystemOne starts from saved
 settings (choice mode, a short routing question, Claude and Codex outputs, `.text`
 as the Decisions input), so its two output ports already exist. The node panes are

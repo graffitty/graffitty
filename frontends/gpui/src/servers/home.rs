@@ -1502,11 +1502,6 @@ impl Chooser {
             .child(contacts)
             .when(handles.is_some(), |d| d.pb(px(crate::touch_selection::TARGET)))
             .children(handles);
-        #[cfg(target_os = "android")]
-        let report_body = {
-            let _ = report_body;
-            crate::selectable::android::reader("home-about", report.to_owned(), false)
-        };
         let copy_report = report.to_owned();
         crate::rename::chrome::backdrop()
             .occlude()
@@ -1538,17 +1533,10 @@ impl Chooser {
                         crate::rename::chrome::actions()
                             .child(crate::rename::chrome::button_scaled("home-about-copy", self.label("Copy", cx), true, false, scale).on_click(cx.listener(
                                 move |ui, _, _, cx| {
-                                    #[cfg(target_os = "android")]
-                                    {
-                                        let _ = (ui, cx);
-                                        crate::selectable::android::action("home-about", true, &copy_report);
-                                    }
-                                    #[cfg(not(target_os = "android"))]
                                     let copied = ui
                                         .home
                                         .as_ref()
                                         .map_or_else(|| copy_report.clone(), |h| h.about_selectable.copy_text(&copy_report));
-                                    #[cfg(not(target_os = "android"))]
                                     cx.write_to_clipboard(ClipboardItem::new_string(copied));
                                 },
                             )))
@@ -1581,9 +1569,6 @@ impl Chooser {
         if let Some(home) = self.home.as_mut().filter(|h| h.about.is_some()) {
             if command && k.key == "c" {
                 if let Some(report) = &home.about {
-                    #[cfg(target_os = "android")]
-                    crate::selectable::android::action("home-about", true, report);
-                    #[cfg(not(target_os = "android"))]
                     cx.write_to_clipboard(ClipboardItem::new_string(home.about_selectable.copy_text(report)));
                 }
                 cx.stop_propagation();
@@ -1591,9 +1576,6 @@ impl Chooser {
             }
             if command && k.key == "a" {
                 if let Some(report) = &home.about {
-                    #[cfg(target_os = "android")]
-                    crate::selectable::android::action("home-about", false, report);
-                    #[cfg(not(target_os = "android"))]
                     home.about_selectable.select_all(report);
                 }
                 cx.stop_propagation();

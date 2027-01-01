@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sign a staged GPUI release with microphone access for dictation."""
+"""Sign a staged GPUI release with microphone access for dictation and camera access for hand gestures."""
 
 import argparse
 import os
@@ -8,7 +8,7 @@ import plistlib
 import subprocess
 import tempfile
 
-from check_update_signing import AUDIO_INPUT, check_microphone
+from check_update_signing import AUDIO_INPUT, CAMERA, check_microphone
 
 
 def sign(app, identity):
@@ -42,7 +42,7 @@ def sign(app, identity):
     subprocess.run([*command, "-i", "com.graffitty.app.gft", contents / "Resources/graffitty/tools/gft"], check=True)
     with tempfile.TemporaryDirectory() as folder:
         permissions = Path(folder) / "gpui.plist"
-        permissions.write_bytes(plistlib.dumps({AUDIO_INPUT: True}))
+        permissions.write_bytes(plistlib.dumps({AUDIO_INPUT: True, CAMERA: True}))
         subprocess.run([*command, "--entitlements", permissions, app], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
     check_microphone(app)

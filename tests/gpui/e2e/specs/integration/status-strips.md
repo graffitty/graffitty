@@ -9,8 +9,8 @@ omits screen overlays. Keep normal human desktop input untouched.
    actual resource samples; do not inject expected metrics into the UI.
 2. Register an adapter in one pane with an advertised input/output and set its
    agent state. Keep the other pane a plain shell.
-3. Zoom out until each projected 30px header is shorter than 24 logical pixels,
-   then wait for the camera flight and arrival fade to settle.
+3. Zoom out until there is free space around the panes, then wait for the
+   camera flight and arrival fade to settle.
 4. Capture the UI. Read each pane's title, CPU and RAM from its visible strip.
    CPU and RAM must appear side by side on one row, with the pane title above
    and the optional agent badge below, on desktop and Android.
@@ -33,8 +33,9 @@ omits screen overlays. Keep normal human desktop input untouched.
 
 ## Check hidden and unavailable states
 
-1. Fit a pane: the overview strip disappears when the projected header reaches
-   normal size. Move a pane fully offscreen: it has no floating orphan strip.
+1. Fit the Main View: its panes leave no room, so no strip shows. Zoom in past
+   100%, then pan until there is free space beside a pane: its strip appears
+   there at any zoom. Move a pane fully offscreen: it has no floating orphan strip.
 2. Switch tabs and return. Only panes in the active destination show strips;
    outgoing/arriving surfaces do not leave a stale overlay during the flight.
 3. If a sample is missing, warming up, stale or offline, require an explicit

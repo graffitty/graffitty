@@ -736,6 +736,12 @@ impl Desktop {
                 != Some(EffectZoomMode::Typing)
     }
 
+    /// Keep a camera that still magnifies when a pane closes, even after a
+    /// `SettleEffects` rule for the survivor's app: it eases out, never cuts.
+    pub(super) fn keeps_camera_on_close(&self) -> bool {
+        self.follow_close() || (self.adaptive.last.is_some() && !self.adaptive.projection.is_interrupted())
+    }
+
     pub fn advance_typing(&mut self, window: &Window) -> bool {
         let Some(last) = self.adaptive.last else {
             return false;

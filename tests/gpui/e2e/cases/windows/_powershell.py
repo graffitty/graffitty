@@ -67,7 +67,7 @@ def play(t, shell):
     script = t.home / "palette-query.json"
     script.write_text(json.dumps({"think_ms": 0, "char_ms": 0, "response": "UNMATCHED_PROMPT",
                                   "turns": [{"prompt": "palette probe", "response": "MOCK_QUERY_REPLY_OK"}]}))
-    t.type(f"& $env:GRAFFITTY_BIN dev claude-mock --config {quote(script)}", enter=True)
+    t.type(f"& $env:GRAFFITTY_BIN dev node-mock claude --config {quote(script)}", enter=True)
     shows(t, "? for shortcuts", "The mock agent starts")
     t.type("palette probe", enter=True)
     shows(t, "MOCK_QUERY_REPLY_OK", "It reads exactly the typed prompt")

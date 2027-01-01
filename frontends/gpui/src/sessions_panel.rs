@@ -473,8 +473,10 @@ impl Desktop {
             return self.start_session_switch(target_session, cx);
         }
         if let Some(handle) = self.window_for_group(&target_server, cx) {
+            let arrive = self.hand_over();
             return handle
                 .update(cx, |ui, window, cx| {
+                    arrive(ui, window, cx);
                     window.activate_window();
                     if !ui.selection_is_current(&target_session) {
                         ui.start_session_switch(target_session, cx)
@@ -509,7 +511,11 @@ impl Desktop {
             }
             if server == sessions_list::LOCAL {
                 if let Some(handle) = self.window_for_group(&server, cx) {
-                    return Some(handle.update(cx, |_, window, _| window.activate_window()));
+                    let arrive = self.hand_over();
+                    return Some(handle.update(cx, |ui, window, cx| {
+                        arrive(ui, window, cx);
+                        window.activate_window();
+                    }));
                 }
                 if self.show_background_server(&server, |_, _, _| Ok(()), cx) || self.return_parked_local(None, cx) {
                     return Some(Ok(()));
@@ -576,7 +582,9 @@ impl Desktop {
         if let Some(handle) = self.window_for_group(&server, cx) {
             // Graffitty presents the window that holds the server, then acts
             // there.
+            let arrive = self.hand_over();
             let result = handle.update(cx, |ui, window, cx| {
+                arrive(ui, window, cx);
                 window.activate_window();
                 run(ui, cx)
             });
@@ -643,7 +651,11 @@ impl Desktop {
     /// Servers window opens only when the server needs more or the attempt fails.
     pub(super) fn connect_server(&mut self, url: String, pending: Option<PendingAction>, cx: &mut Context<Self>) -> Result<()> {
         if let Some(handle) = self.window_for_group(&url, cx) {
-            return handle.update(cx, |_, window, _| window.activate_window());
+            let arrive = self.hand_over();
+            return handle.update(cx, |ui, window, cx| {
+                arrive(ui, window, cx);
+                window.activate_window();
+            });
         }
         // One that is redialing dials at once when it is shown.
         let action = pending.clone();

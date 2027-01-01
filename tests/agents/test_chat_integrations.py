@@ -100,7 +100,7 @@ class ChatIntegrations(unittest.TestCase):
                 def call(token, method, **params): return rpc(endpoint, token, method, params)
                 call(1, 'agent.event', provider='adapter', event='SessionStart', session_id='source')
                 call(1, 'agent.register', name='Source', inputs=[], outputs=[{'id':'result'}])
-                node = subprocess.Popen([str(BIN), 'dev', 'slack-send-demo', '--once'],
+                node = subprocess.Popen([str(BIN), 'dev', 'node-mock', 'slack-send', '--once'],
                     env={**clean_env(), 'TERM':'xterm-256color', 'GRAFFITTY_SOCKET':endpoint, 'GRAFFITTY_TOKEN':'3',
                          'SLACK_BOT_TOKEN':'invalid token must never be read', 'HTTPS_PROXY':address, 'HTTP_PROXY':address, 'ALL_PROXY':address, 'NO_PROXY':''},
                     stdin=slave, stdout=slave, stderr=slave)

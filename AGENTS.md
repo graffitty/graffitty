@@ -85,6 +85,32 @@ On or after 2027-01-13, require the field in checkpoint validation and remove
 the missing-field fallback and its tests. Preserve imported-checkpoint
 restrictions on launching programs.
 
+**Remote panes get a one-month upgrade period.** It starts on the release date
+of the first version with remote panes. Write both dates into this note in that
+release's PR. Design: `docs/developers/internals/remote-panes.md`.
+For that month, accept the earlier form at each boundary:
+
+- A server without the remote-pane handshake feature stays connected. Refuse
+  only remote-pane actions on it, and name the server and its minimum version.
+- A graph event without `source_server`, `target_server` and `same_host` came
+  from the same host.
+- A message header without the `local` or `remote:` tag is local.
+- A `workspace_state` pane, graph node or v1 checkpoint pane without an owner
+  reference belongs to the home server.
+
+Write only the current form. Do not add a second protocol or relay for an older
+server. When the month ends, require the fields and the handshake feature, and
+remove these fallbacks, their tests, translations and this note.
+
+**Remove the `--of` flag on 2027-02-01.** From 2027-01-01 through 2027-01-31,
+`gft pane run`, `pane place`, `chromium new` and `graph spawn` accept the
+earlier `--side right --of t3` as well as `--side right:t3`. Keep `--of` out of
+help, skills and docs, and reject a pane named both ways.
+
+On or after 2027-02-01, remove the `of` field from `Placement` in
+`apps/cli/src/options.rs`, its two tests and this note. Keep the `of` key in
+the `terminal.run`, `pane.place` and `graph.spawn` RPC parameters.
+
 One format per boundary:
 
 | Boundary | Rule |

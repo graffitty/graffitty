@@ -18,7 +18,7 @@ struct Wall {
     float4 wave_points;   // wave center (xy), cursor (zw) in canvas logical px
     float4 wave_params;   // amplitude, phase, wavelength, falloff
     float4 wave_rings[8]; // x, y, radius, scaled amplitude
-    uint4 wave_meta;      // ring_count, linear_light (0 = premul sRGB, 1 = sRGB-encoded premul linear), 0, 0
+    uint4 wave_meta;      // ring_count, linear_light (0 = premul sRGB, 1 = sRGB-encoded premul linear), native page, 0
     float4 content_gloss; // strength, tilt_x (rad), tilt_y (rad), 0.0
 };
 
@@ -146,18 +146,58 @@ static float4 sample_pyramid(texture2d<float> tex, float2 uv) {
     return tex.sample(norm_lin, clamp(uv, half_texel, 1.0 - half_texel));
 }
 
+// A cubic filter (Mitchell's family, B 0.5, C 0.25) in linear light. Each row
+// keeps its light and its width at every phase, so strokes neither pulse nor
+// creep as the sheet moves. Blending stored sRGB values dims strokes that lie
+// between pixels.
+static float4 even_weights(float t) {
+    float2 near(t, 1. - t);
+    float2 far = near + 1.;
+    float2 inner = (near * near * (6. * near - 10.5) + 5.) / 6.;
+    float2 outer = (((10.5 - 2. * far) * far - 18.) * far + 10.) / 6.;
+    return float4(outer.x, inner.x, inner.y, outer.y);
+}
+
+// `srgb_to_linear` within half a color level. It runs 16 times a pixel.
+static float3 quick_linear(float3 c) {
+    return c * (0.0656617 + c * (0.2111892 + c * (1.6949863 + c * (-1.6638832 + c * 0.6957764))));
+}
+
+static float4 even_sample(texture2d<float> canvas, float2 p, float2 low, float2 high, bool linear_light) {
+    float2 base = floor(p - 0.5);
+    float2 phase = p - 0.5 - base;
+    float4 across = even_weights(phase.x), down = even_weights(phase.y);
+    float4 sum(0.);
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            float2 at = clamp(base + float2(x - 0.5, y - 0.5), low, high);
+            float4 texel = canvas.read(uint2(at));
+            float cover = linear_light ? 1. : max(texel.a, 1e-5);
+            texel.rgb = quick_linear(saturate(texel.rgb / cover)) * cover;
+            sum += texel * across[x] * down[y];
+        }
+    }
+    float alpha = saturate(sum.a);
+    return encode_output(float4(clamp(sum.rgb, 0., alpha), alpha), linear_light);
+}
+
 // Boost thin strokes without shifting their center as the sheet moves.
 // Along X, the two neighbors contain the outer pair plus the inner
 // pair with reversed weights. Subtracting them from the inner sum
 // gives center minus the interpolated outer pair. Do the same for Y.
 // Clamp to the enclosing texels to prevent halos.
-static float4 wall_sample(texture2d<float> canvas, float2 p, float2 low, float2 high, float footprint, bool linear_light) {
+//
+// A leaning sheet puts every row at its own phase, and the phases travel
+// as the lean moves. `even` (0 at rest, 1 once leaning) goes over to
+// `even_sample`, which treats every phase alike.
+static float4 wall_sample(texture2d<float> canvas, float2 p, float2 low, float2 high, float footprint, float lean, bool linear_light) {
     constexpr sampler ink(coord::pixel, filter::linear, address::clamp_to_edge);
     float2 phase = fract(p - 0.5);
     float2 weight = 0.7 * phase * (1.0 - phase);
     float4 center = canvas.sample(ink, p);
     float strength = 1.0 - smoothstep(1.05, 1.4, footprint);
-    if (strength == 0.0 || max(weight.x, weight.y) < 0.0005) {
+    float even = strength * smoothstep(0.0, 0.012, lean);
+    if (strength == 0.0 || (even == 0.0 && max(weight.x, weight.y) < 0.0005)) {
         return center;
     }
     float2 x(1., 0.), y(0., 1.);
@@ -171,7 +211,12 @@ static float4 wall_sample(texture2d<float> canvas, float2 p, float2 low, float2 
     float4 detail_x = mix(a + b, c + d, phase.y) - x_pair;
     float4 detail_y = mix(a + c, b + d, phase.x) - y_pair;
     float4 corrected = center + strength * (weight.x * detail_x + weight.y * detail_y);
-    float4 bounded = clamp(corrected, min(min(a, b), min(c, d)), max(max(a, b), max(c, d)));
+    float4 lowest = min(min(a, b), min(c, d));
+    float4 highest = max(max(a, b), max(c, d));
+    float4 bounded = clamp(corrected, lowest, highest);
+    if (even > 0.0) {
+        bounded = mix(bounded, even_sample(canvas, p, low, high, linear_light), even);
+    }
     // A transparent seam can lower coverage faster than the color.
     // Linear-light layers store already-premultiplied RGB encoded as sRGB.
     if (any(bounded.rgb > bounded.aaa)) {
@@ -196,7 +241,8 @@ fragment float4 wall_ink(float4 position [[position]], constant Wall &wall [[buf
     float2 uv = float2(hit.x / wall.extent.x + 0.5, 0.5 - hit.y / wall.extent.y);
     float2 page_p = uv * 2.0 - 1.0;
     // The wall's edge, antialiased over one source texel.
-    float2 edge = min(uv, 1.0 - uv) * wall.viewport.zw;
+    float page_scale = wall.wave_meta.z != 0u ? wall.sheet.x : 1.0;
+    float2 edge = min(uv, 1.0 - uv) * wall.viewport.zw * page_scale;
     float cover = valid ? saturate(min(edge.x, edge.y) + 0.5) : 0.0;
     if (cover > 0.0 && wall.saddle.w > 0.0) {
         // Inverse perspective of the saddle depth field about the sheet's
@@ -238,14 +284,14 @@ fragment float4 wall_ink(float4 position [[position]], constant Wall &wall [[buf
     float2 low = wall.viewport.xy + 0.5;
     float2 high = max(low, wall.viewport.xy + wall.viewport.zw - 0.5);
     bool linear_light = wall.wave_meta.y != 0u;
-    float4 color = wall_sample(canvas, clamp(texel, low, high), low, high, footprint, linear_light);
+    float4 color = wall_sample(canvas, clamp(texel, low, high), low, high, footprint, length(wall.content_gloss.yz), linear_light);
     bool has_gloss = wall.content_gloss.x > 0.0;
     float radius = min(wall.lens.z, abs(1.0 - wall.lens.x / max(depth, 0.01)) * wall.lens.y);
     bool do_blur = radius > 0.45 && wall.lens.w > 0.5;
     if (do_blur || has_gloss) {
         float4 lin = decode_source(color, linear_light);
         if (do_blur) {
-            float sigma = radius * 0.408248 * footprint;
+            float sigma = radius * 0.408248 * footprint * page_scale;
             float s2 = sigma * sigma;
             float4 blurred_lin;
             if (sigma < 3.0) {

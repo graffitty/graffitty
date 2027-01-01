@@ -43,3 +43,4 @@ and using the app, start with the [user guide](../index.md).
 - [Chromium architecture](internals/chromium-prototype.md)
 - [Hidden browser capture](internals/chromium-hidden-capture.md)
 - [Korean input](internals/korean-input.md)
+- [Remote panes in one space](internals/remote-panes.md)

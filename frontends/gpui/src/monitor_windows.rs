@@ -372,6 +372,12 @@ impl Member {
 
 
 
+    /// Each window's square in the arrangement, in window order (Monitor
+    /// 1, 2, …), for carrying a pane over touching edges by hand.
+    pub(super) fn hand_cells(&self, positions: &[[i32; 4]]) -> Vec<[i32; 2]> {
+        hand_cells(&self.active_slots(), positions)
+    }
+
     pub fn contains(&self, window: WindowHandle<Desktop>) -> bool {
         self.group.borrow().windows.contains(&window)
     }
@@ -727,6 +733,16 @@ fn collect_empty_cameras(
     let Some(peer) = &ui.monitor else { return };
     empty.extend(ui.empty_views.iter().filter(|((_, slot), _)| *slot == peer.slot).map(|(&k, &v)| (k, v)));
     if let Some(key) = ui.empty_slot { empty.insert(key, (ui.framing, ui.navigation)); }
+}
+
+/// The square of the slot each window shows. With a slot missing from the
+/// server's positions (mid-apply), one row in window order: carrying then
+/// still reaches every window, as `monitor_dialog::resized` lays them out.
+fn hand_cells(slots: &[usize], positions: &[[i32; 4]]) -> Vec<[i32; 2]> {
+    let cells: Option<Vec<[i32; 2]>> = slots.iter().map(|&slot| positions.get(slot).map(|p| [p[0], p[1]])).collect();
+    cells
+        .filter(|cells| cells.iter().enumerate().all(|(i, cell)| !cells[..i].contains(cell)))
+        .unwrap_or_else(|| monitor_dialog::resized(&[], slots.len()))
 }
 
 /// Snapshot a window's active tab camera and stored `tab_views` into `cameras`.
@@ -1945,7 +1961,7 @@ impl Desktop {
             for &handle in &opened {
                 let entity = handle.update(cx, |_, window, cx| {
                     #[cfg(windows)]
-                    window_frame::round_corners(window, false);
+                    window_frame::round_corners(window);
                     let _ = window;
                     cx.entity()
                 })?;
@@ -2274,6 +2290,17 @@ mod tests {
             window_count,
             stopping: false,
         }
+    }
+
+    #[test]
+    fn hand_cells_follow_each_windows_slot_and_fall_back_to_one_row() {
+        let positions = [[0, 0, 1, 1], [1, 0, 1, 1], [1, -1, 1, 1]];
+        // Window 1 shows slot 2 and window 2 slot 0: their squares swap too.
+        assert_eq!(super::hand_cells(&[0, 2, 1], &positions), vec![[0, 0], [1, -1], [1, 0]]);
+        // A slot the server has not reported yet, or two windows on one square.
+        assert_eq!(super::hand_cells(&[0, 5], &positions), vec![[0, 0], [1, 0]]);
+        assert_eq!(super::hand_cells(&[1, 1], &positions), vec![[0, 0], [1, 0]]);
+        assert!(super::hand_cells(&[], &positions).is_empty());
     }
 
     #[test]

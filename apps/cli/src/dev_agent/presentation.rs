@@ -463,6 +463,8 @@ pub(super) fn tool(
                     (Provider::Codex, false) => Color::Red,
                     (Provider::Claude, true) => Color::Rgb(78, 186, 101),
                     (Provider::Claude, false) => Color::Rgb(255, 107, 128),
+                    (Provider::Agy, true) => Color::Green,
+                    (Provider::Agy, false) => Color::Red,
                 })
                 .add_modifier(Modifier::BOLD),
         )

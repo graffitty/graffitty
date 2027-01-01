@@ -8,6 +8,11 @@ fn main() {
     // only with the experimental `android-retained-ink` feature.
     println!("cargo:rustc-check-cfg=cfg(retained_ink)");
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    // Hand Gestures' camera exists on desktop systems only (hand_camera.rs).
+    println!("cargo:rustc-check-cfg=cfg(hand_camera)");
+    if matches!(os.as_str(), "macos" | "windows" | "linux") {
+        println!("cargo:rustc-cfg=hand_camera");
+    }
     if matches!(os.as_str(), "macos" | "ios")
         || (os == "android" && std::env::var_os("CARGO_FEATURE_ANDROID_RETAINED_INK").is_some())
     {
@@ -57,10 +62,12 @@ fn main() {
         // Finder "Open in Graffitty" / "New Graffitty at Folder" NSServices provider.
         println!("cargo:rerun-if-changed=src/folder_services_macos.mm");
         println!("cargo:rerun-if-changed=src/menu_hints.mm");
+        println!("cargo:rerun-if-changed=src/hand_camera_macos.mm");
         cc::Build::new()
             .cpp(true)
             .file("src/folder_services_macos.mm")
             .file("src/menu_hints.mm")
+            .file("src/hand_camera_macos.mm")
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=11.0")
             .compile("gpui_folder_services");
@@ -90,6 +97,8 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Graffitty uses the microphone for pane dictation.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Graffitty uses the camera when you turn on hand gestures.</string>
 </dict>
 </plist>
 "#;

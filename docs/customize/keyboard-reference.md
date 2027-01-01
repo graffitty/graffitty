@@ -32,6 +32,7 @@ Platforms: `macos`, `windows`, `linux`, `android`, `ios`. Omitted platforms keep
 | Effects | `SettleEffects`, `ReleaseEffectHolds` |
 | Checkpoints | `Checkpoints` |
 | Diagnostics | `PaneStatus`, `ResourceMonitor`, `Messages`, `Notifications`, `Info` |
+| [Hand gestures (experimental)](../everyday-use/hand-gestures.md) | `HandGestures`, `ToggleGestureActions` |
 
 `CloseTab` closes the active tab and its panes. `CloseSession` asks before
 ending the active session and all its tabs.

@@ -178,9 +178,8 @@ pub(super) fn swap_root(window: WindowHandle<Desktop>, show: impl FnOnce(&mut Wi
         next.arrive(home_view);
         // Signing in to the same server again keeps the same content.
         if let Some(flight) = flight.filter(|_| left != shown) {
-            let servers = next.session_list_rows(cx);
-            let place = |group: &str| servers.as_array().into_iter().flatten().position(|server| server["id"] == group);
-            next.arrive_from_server(flight, place(&shown) < place(&left));
+            let earlier = next.listed_before(&left, cx);
+            next.arrive_from_server(flight, earlier);
         }
         if let Some(owner) = owner.and_then(|owner| next.connection.adopt_owner(owner)) {
             next.parked_server = Some(owner);
@@ -235,6 +234,53 @@ pub(crate) fn present(
         ui.result(result, cx);
         cx.notify();
     });
+}
+
+/// Phones keep a window per server and show one at a time. `hand_over`
+/// leaves this server's window; what it returns arrives in the next one, as
+/// [`swap_root`] does in one window. Elsewhere windows are side by side:
+/// nothing moves between them.
+impl Desktop {
+    pub(super) fn hand_over(&mut self) -> impl FnOnce(&mut Desktop, &mut Window, &mut Context<Desktop>) + use<> {
+        let phone = cfg!(any(target_os = "ios", target_os = "android"));
+        let (left, left_window) = (self.session_group().to_owned(), self.host_window);
+        let flight = phone.then(|| self.leave_for_server()).flatten();
+        move |next, window, cx| {
+            if !phone {
+                return;
+            }
+            next.follow_docks(window, cx);
+            next.clear_session_flight();
+            if let Some(flight) = flight {
+                let earlier = next.listed_before(&left, cx);
+                next.arrive_from_server(flight, earlier);
+                // This window's last frame is from its own earlier visit. The
+                // one on screen can be read once its window is free again.
+                let next = cx.weak_entity();
+                cx.defer(move |cx| {
+                    if let Ok(frame) = left_window.update(cx, |_, window, _| window.rendered_snapshot()) {
+                        let _ = next.update(cx, |next, _| next.depart_with(frame));
+                    }
+                });
+            }
+            cx.notify();
+        }
+    }
+
+    /// Takes the panels as another window left them.
+    pub(super) fn follow_docks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(docks) = placement::saved_docks(cx).filter(|docks| *docks != self.docks.preferences()) {
+            self.restore_docks(&docks, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Whether the Sessions panel lists this server above `other`.
+    fn listed_before(&self, other: &str, cx: &App) -> bool {
+        let servers = self.session_list_rows(cx);
+        let place = |group: &str| servers.as_array().into_iter().flatten().position(|server| server["id"] == group);
+        place(self.session_group()) < place(other)
+    }
 }
 
 impl Desktop {

@@ -2063,6 +2063,11 @@ impl Desktop {
         } else {
             76. + if self.touch.strip { KEY_STRIP_HEIGHT } else { 0. }
         };
+        // The dictation bar stays above a Hand Gestures panel docked below.
+        let bottom = if self.docks.side_of(dock::HANDS) == Some(3) && !self.docks.hidden {
+            let size = win.viewport_size();
+            bottom.max(self.docks.insets(f32::from(size.width), f32::from(size.height) - self.chrome_height())[3] + 12.)
+        } else { bottom };
         if let Some(bar) = self.dictation_bar(bottom, win, cx) {
             layer = layer.child(bar);
         }

@@ -21,10 +21,13 @@ Source paths are relative to `frontends/gpui/src`.
 | flat-world/global-camera-windows | `flat_world.rs`, `adaptive.rs` | [global-camera-windows.py](e2e/cases/flat-world/global-camera-windows.py) | Windows and Linux. |
 | flat-world/per-tab-camera-view | `view_state.rs` | [per-tab-camera-view.py](e2e/cases/flat-world/per-tab-camera-view.py) | Windows and Linux. |
 | flat-world/render-on-demand | `main.rs`, `frame_limit.rs` | [render-on-demand.py](e2e/cases/flat-world/render-on-demand.py) | Windows and Linux. |
+| flat-world/typing-tilt-rows | `crates/scene-core/src/adaptive_projection.rs` (`native_page_region`), `flat_world.rs` | [typing-tilt-rows.py](e2e/cases/flat-world/typing-tilt-rows.py) | Linux and phones. Windows has [its own case](e2e/cases/windows/typing-tilt-rows.py). |
+| flat-world/typing-zoom-rows | `frontends/gpui/src/effects.rs` (`whole_rows`), `fork/gpui/src/window.rs` (`glyph_row`) | [typing-zoom-rows.py](e2e/cases/flat-world/typing-zoom-rows.py) | Linux and phones. Windows has [its own case](e2e/cases/windows/typing-zoom-rows.py). |
 | flat-world/zoom-memory | `fork/gpui/src/platform.rs` (`AtlasState::trim`) | [zoom-memory.py](e2e/cases/flat-world/zoom-memory.py) | Windows and Linux. |
 | flat-world/same-tab-sheet | `tab_transition.rs`, `main.rs` | [same-tab-sheet.py](e2e/cases/flat-world/same-tab-sheet.py) | Windows and Linux. |
 | flat-world/scrollbar-interactions | `scroll_bar.rs` | [scrollbar-interactions.py](e2e/cases/flat-world/scrollbar-interactions.py) | Windows and Linux. |
 | flat-world/status-strip-camera-effects | `mod_panel.rs`, `session_transition.rs` | [status-strip-camera-effects.py](e2e/cases/flat-world/status-strip-camera-effects.py) | Windows and Linux. |
+| flat-world/status-strip-tab-switch | `main.rs`, `mod_panel.rs` | [status-strip-tab-switch.py](e2e/cases/flat-world/status-strip-tab-switch.py) | Windows and Linux. |
 | flat-world/status-strip-navigation | `mod_panel.rs`, `tab_transition.rs` | [status-strip-navigation.py](e2e/cases/flat-world/status-strip-navigation.py) | Windows and Linux. |
 | flat-world/status-strip-thresholds | `pane_header.rs`, `title.rs` | [status-strip-thresholds.py](e2e/cases/flat-world/status-strip-thresholds.py) | Windows and Linux. |
 | flat-world/tab-animation-handoff | `session_transition.rs` | [tab-animation-handoff.py](e2e/cases/flat-world/tab-animation-handoff.py) | Windows and Linux. |

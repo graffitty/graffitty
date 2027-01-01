@@ -1,0 +1,10 @@
+name = "status-strip-tab-switch"
+goal = "A status strip keeps its place beside its pane on every frame of a tab switch, also when the camera of its tab is far from Main View."
+instructions = "status-strip-tab-switch.md"
+verify = "strip_offset_from_its_pane_on_every_switch_frame"
+tool_budget = 100
+turn_timeout_seconds = 120
+
+[[stages]]
+name = "Switch to a tab whose camera is far away, and back"
+tools = []

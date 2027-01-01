@@ -147,7 +147,7 @@ Your own shell tool holds you until its command ends. Run anything slow
 ```sh
 gft pane run --name build --side below cargo build --release
 gft pane run --name web --side right bun dev
-gft pane run --name tests --side below --of t3 -- cargo test   # beside another pane
+gft pane run --name tests --side below:t3 -- cargo test   # beside another pane
 gft pane run                                                  # a plain shell
 ```
 
@@ -176,35 +176,35 @@ each wire at overview zoom.
 Keep the user's main tiles in place. Check `gft tiling status` before
 placing children. In a tiled tab, start the graph outside Main View:
 
-- With a stashed pane (`stashed: true`), use `--side` and `--of <stashed-pane>`.
+- With a stashed pane (`stashed: true`), use `--side <side>:<stashed-pane>`.
 - Without one, give the first child `--at X,Y` so the whole pane is outside
   Main View, for example X = the rightmost tile's `x + width + 40` in
   `tiling status`. It waits there as a stashed pane.
 
 For a reviewer column, place the first reviewer to the right of Main View
-with `--at`. Use `--side below --of <previous-reviewer>` for each sibling.
+with `--at`. Use `--side below:<previous-reviewer>` for each sibling.
 To move an existing reviewer out of the main tiles, use `gft pane place --target
-<reviewer> --side right --of <stashed-pane>` or `--at` outside Main View.
+<reviewer> --side right:<stashed-pane>` or `--at` outside Main View.
 Verify that `tiles` still lists the user's original panes. Ask before
 splitting a main tile or changing the tab layout. In a floating tab, use
 `--at` beyond the main area too.
 
 ```sh
 gft pane run --agent pi --name plan --side right                  # beside you
-gft pane run --agent codex --name impl --side right --of t7       # continue the row
-gft pane run --name tests --side below --of t8 --size 900x400     # under its owner
+gft pane run --agent codex --name impl --side right:t7            # continue the row
+gft pane run --name tests --side below:t8 --size 900x400          # under its owner
 gft pane run --name notes --at 40,900 --size 600x300              # exact spot
-gft pane place --target t8 --side below --of t7                   # rearrange later
+gft pane place --target t8 --side below:t7                        # rearrange later
 gft pane place --target t9 --at 1200,80 --size 800x500
 ```
 
-- `--side` puts the whole pane next to `--of` (default: you), one gap apart,
+- `--side right:t7` puts the whole pane next to t7 (no pane: next to you), one gap apart,
   copying its size. In a tiled tab it splits a main tile or inherits a stashed
   anchor’s layer. There, `--at` must put the whole pane outside Main View, and
   `--size` applies only to panes outside it (`gft tiling status` shows which
   layout the tab uses).
-- Keep rows aligned: reuse the same `--of` for siblings (`--side below` of the
-  same parent stacks; `--side right --of <previous>` continues a row).
+- Keep rows aligned: reuse the same pane for siblings (`--side below:<parent>`
+  stacks; `--side right:<previous>` continues a row).
 - One role per pane and a short `--name`: the name is the pane title and the
   Agents list entry. Rename later with `gft pane rename --target t7 Review`.
 - Chromium windows (`gft chromium new --split right`) and the filetree

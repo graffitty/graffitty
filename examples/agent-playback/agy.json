@@ -1,0 +1,20 @@
+{
+  "model": "Gemini Neon (XHigh)",
+  "billing": "Google AI Ultra",
+  "directory": "/home/demo",
+  "char_ms": 6,
+  "turns": [
+    {
+      "contains": "calc.py",
+      "steps": [
+        {"type": "think", "ms": 3500},
+        {"type": "tool", "name": "Read", "input": "calc.py", "output": "def add(a, b):\n    return a - b", "ms": 300},
+        {"type": "think", "ms": 3000},
+        {"type": "edit", "path": "calc.py", "line": 2, "before": "    return a - b\n", "after": "    return a + b\n", "ms": 300},
+        {"type": "think", "ms": 2000},
+        {"type": "tool", "name": "Bash", "input": "python3 -c \"from calc import add; print(add(2, 3))\"", "output": "5", "ms": 1200}
+      ],
+      "response": "I fixed `add` in [calc.py:1-2](calc.py) to return `a + b` instead of `a - b`, and running `add(2, 3)` now prints `5`."
+    }
+  ]
+}

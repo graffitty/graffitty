@@ -202,6 +202,22 @@ pub fn flat_navigation_frame(base: Frame, size: Vec2, scale: f32, offset: Vec2) 
     crate::typing_camera::frame_sheet(base, scale, pan, Vec2::ZERO, Vec3::ZERO, sheet.u, sheet.v)
 }
 
+/// Rasterize a fitted page at its original pixel density. Keep the fitted
+/// rectangle for culling and input. Add less than one texel at the leading
+/// edges so the offset of the unscaled workspace lands on whole texels.
+pub fn native_page_region(page: Vec2, offset: Vec2, zoom: f32) -> Option<[f32; 4]> {
+    if !(FLAT_CANVAS_MIN_RATIO..=1.).contains(&zoom) || !offset.is_finite() {
+        return None;
+    }
+    let origin = offset / zoom;
+    let pad = origin.ceil() - origin;
+    let size = page / zoom;
+    if !size.is_finite() || size.min_element() <= 0. || (size + pad).max_element() > 8192. {
+        return None;
+    }
+    Some([pad.x, pad.y, size.x, size.y])
+}
+
 /// Residual 3D wall frame that displays a 2D-transformed canvas
 /// (`p -> p * canvas_scale + canvas_offset`) identically to projecting `p`
 /// through `displayed`.

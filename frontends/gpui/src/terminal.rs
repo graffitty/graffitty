@@ -313,6 +313,18 @@ fn sprite_rule(underline_thickness: f32, backing: f32) -> f32 {
     (underline_thickness * backing).round().max(1.)
 }
 
+/// Fractional cell-axis center of a rest-aligned box line so zoom strikes scale
+/// smoothly from the exact rest pixel center without parity jumps.
+fn box_center_frac(cell_pt: f32, rest_thick: f32, backing: f32) -> f32 {
+    let dev = cell_pt * backing;
+    let whole = dev.round();
+    if (dev - whole).abs() < 1e-3 && whole >= 1. {
+        ((((whole as i32 - rest_thick as i32) / 2).max(0) as f32) + rest_thick * 0.5) / whole
+    } else {
+        0.5
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn surface_with_decorations(
     workspace: super::mod_panel::Workspace,
@@ -369,7 +381,7 @@ pub fn surface_rows(
 ) -> impl IntoElement {
     #[cfg(not(retained_ink))]
     let _ = (workspace, pane_fill);
-    let moving_masks = (cfg!(all(target_os = "android", not(retained_ink))) || bench_motion_density())
+    let moving_masks = (cfg!(all(wgpu_renderer, not(retained_ink))) || bench_motion_density())
         && workspace.navigating;
     canvas(
         // `grid_origin` is in window coordinates; a sliding page or swipe
@@ -410,15 +422,31 @@ pub fn surface_rows(
                 let strike_y = (baseline_y - 0.5 * (0.53 * frame.font_size as f32 * scale + rule_thick))
                     .clamp(0., (ch - rule_thick).max(0.));
                 // Box and block sprites share one rule per paint, not a font lookup per cell.
+                let page = window.page_raster();
+                let sf = window.scale_factor() * page.map_or(1., |r| r.scale);
+                // Keep sprite geometry in whole page texels through tessellation.
+                // Subtract the fractional overscan offset only when placing it.
+                let offset = page.map_or([0., 0.], |r| [r.offset.x.0, r.offset.y.0]);
+                let snap_x = |v: f32| (v * sf + offset[0]).round();
+                let snap_y = |v: f32| (v * sf + offset[1]).round();
                 let sprite_thick = sprite_rule(
                     f32::from(window.text_system().underline_thickness(primary_id, font_px)),
-                    window.scale_factor(),
+                    sf,
                 );
+                let rest_thick = sprite_rule(
+                    f32::from(window.text_system().underline_thickness(primary_id, px(frame.font_size as f32))),
+                    sf,
+                );
+                let box_thick = (rest_thick * scale).max(1.);
+                let [box_cx_frac, box_cy_frac] = [
+                    box_center_frac(cell[0], rest_thick, sf),
+                    box_center_frac(cell[1], rest_thick, sf),
+                ];
                 let retained = if lens.is_none() && !fx.deforms() {
                     super::terminal_runs::retained(&frame, &fonts, decorations.as_ref())
                 } else { None };
                 let density = motion_density.or_else(|| {
-                    (cfg!(target_os = "macos") && !bench_direct_text())
+                    (cfg!(any(target_os = "macos", target_os = "ios")) && !bench_direct_text())
                         .then(|| glyph_density(scale, window.scale_factor()))
                 });
                 let mut glyphs = CellGlyphs::default();
@@ -467,47 +495,58 @@ pub fn surface_rows(
                     }
                 };
                 let paint_sprite = |cp: u32, x: Pixels, y: Pixels, w_cells: u16, ink: Rgba, window: &mut Window, cx: &mut App, batch: Option<&mut SpriteRects>| {
-                    let sf = window.scale_factor();
-                    let snap = |v: f32| (v * sf).round();
-                    let (left, top) = (snap(f32::from(x)), snap(f32::from(y)));
+                    let (left, top) = (snap_x(f32::from(x)), snap_y(f32::from(y)));
                     let cell = sprite::Cell {
                         x: left,
                         y: top,
-                        w: snap(f32::from(x) + w_cells as f32 * cw) - left,
-                        h: snap(f32::from(y) + ch) - top,
+                        w: snap_x(f32::from(x) + w_cells as f32 * cw) - left,
+                        h: snap_y(f32::from(y) + ch) - top,
                     };
                     let fg = sprite::Color { r: ink.r, g: ink.g, b: ink.b, a: ink.a };
-                    sprite::draw(&mut SpriteCanvas { window, sf, cx, batch }, cell, fg, sprite_thick, cp);
+                    if page.is_none() && cfg!(wgpu_renderer) && (0x2500..=0x257f).contains(&cp) {
+                        let center = [
+                            (f32::from(x) + w_cells as f32 * cw * box_cx_frac) * sf - left,
+                            (f32::from(y) + ch * box_cy_frac) * sf - top,
+                        ];
+                        sprite::draw_box_aligned(
+                            &mut SpriteCanvas { window, sf, cx, batch, unsnapped: true },
+                            cell,
+                            center,
+                            fg,
+                            box_thick,
+                            cp,
+                        );
+                    } else {
+                        sprite::draw(&mut SpriteCanvas { window, sf, cx, batch, unsnapped: false }, cell, fg, sprite_thick, cp);
+                    }
                 };
                 let paint_underline = |style: Underline, x: Pixels, y: Pixels, w_cells: u16, ul_color: Rgba, window: &mut Window, cx: &mut App| {
-                    let sf = window.scale_factor();
-                    let snap = |v: f32| (v * sf).round();
                     let thick = (rule_thick * sf).round().max(1.);
                     let color = sprite::Color { r: ul_color.r, g: ul_color.g, b: ul_color.b, a: ul_color.a };
-                    let top = snap(f32::from(y));
-                    let h = snap(f32::from(y) + ch) - top;
+                    let top = snap_y(f32::from(y));
+                    let h = snap_y(f32::from(y) + ch) - top;
                     let ul_y = (underline_y * sf).round().clamp(0., (h - thick).max(0.));
                     if matches!(style, Underline::Curly | Underline::Dotted | Underline::Dashed) {
                         for k in 0..w_cells {
                             let x0 = f32::from(x) + k as f32 * cw;
-                            let left = snap(x0);
+                            let left = snap_x(x0);
                             let cell = sprite::Cell {
                                 x: left,
                                 y: top,
-                                w: snap(x0 + cw) - left,
+                                w: snap_x(x0 + cw) - left,
                                 h,
                             };
-                            sprite::underline(&mut SpriteCanvas { window, sf, cx, batch: None }, cell, color, thick, ul_y, style);
+                            sprite::underline(&mut SpriteCanvas { window, sf, cx, batch: None, unsnapped: false }, cell, color, thick, ul_y, style);
                         }
                     } else {
-                        let left = snap(f32::from(x));
+                        let left = snap_x(f32::from(x));
                         let cell = sprite::Cell {
                             x: left,
                             y: top,
-                            w: snap(f32::from(x) + w_cells as f32 * cw) - left,
+                            w: snap_x(f32::from(x) + w_cells as f32 * cw) - left,
                             h,
                         };
-                        sprite::underline(&mut SpriteCanvas { window, sf, cx, batch: None }, cell, color, thick, ul_y, style);
+                        sprite::underline(&mut SpriteCanvas { window, sf, cx, batch: None, unsnapped: false }, cell, color, thick, ul_y, style);
                     }
                 };
                 let cursor_pos = match frame.cursor.as_slice() {
@@ -801,7 +840,7 @@ pub fn surface_rows(
                 super::effects::paint_terminal_viewport(
                     workspace, retained, bounds, color(&frame.background), pane_fill,
                     plain.then_some(([frame.columns, frame.rows], cell)),
-                    fx, scale, window, draw,
+                    fx, scale, cell[1] * scale, window, draw,
                 );
                 if cover_after {
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -1085,22 +1124,26 @@ impl CellGlyphs {
 /// Share one bounds-tree entry across consecutive quads. GPUI sorts quads
 /// stably within a layer, so overlapping translucent arms still blend twice.
 #[derive(Default)]
-struct SpriteRects(Vec<(Bounds<Pixels>, Rgba)>);
+struct SpriteRects(Vec<(Bounds<Pixels>, Rgba, bool)>);
 
 impl SpriteRects {
     fn layer_bounds(&self) -> Option<Bounds<Pixels>> {
         if self.0.len() < 3 {
             return None;
         }
-        self.0.iter().map(|(bounds, _)| *bounds).reduce(|a, b| a.union(&b))
+        self.0.iter().map(|(bounds, _, _)| *bounds).reduce(|a, b| a.union(&b))
     }
 
     fn flush(&mut self, window: &mut Window) {
         if self.0.is_empty() { return; }
         let bounds = self.layer_bounds();
         let mut draw = |window: &mut Window| {
-            for (bounds, color) in self.0.drain(..) {
-                window.paint_quad(fill(bounds, color));
+            for (bounds, color, unsnapped) in self.0.drain(..) {
+                if unsnapped {
+                    window.paint_unsnapped_quad(fill(bounds, color));
+                } else {
+                    window.paint_quad(fill(bounds, color));
+                }
             }
         };
         if let Some(bounds) = bounds {
@@ -1117,11 +1160,13 @@ struct SpriteCanvas<'a> {
     window: &'a mut Window,
     sf: f32,
     cx: &'a mut App,
+    unsnapped: bool,
 }
 
 impl SpriteCanvas<'_> {
     fn point(&self, (x, y): (f32, f32)) -> Point<Pixels> {
-        point(px(x / self.sf), px(y / self.sf))
+        let offset = self.window.page_raster().map_or([0., 0.], |r| [r.offset.x.0, r.offset.y.0]);
+        point(px((x - offset[0]) / self.sf), px((y - offset[1]) / self.sf))
     }
 
     /// Rasterize small glyphs at device resolution and reuse their images.
@@ -1188,7 +1233,9 @@ impl sprite::Canvas for SpriteCanvas<'_> {
         let bounds = Bounds::new(self.point((x, y)), size(px(w / self.sf), px(h / self.sf)));
         let color = Rgba { r: c.r, g: c.g, b: c.b, a: c.a };
         if let Some(batch) = &mut self.batch {
-            batch.0.push((bounds, color));
+            batch.0.push((bounds, color, self.unsnapped));
+        } else if self.unsnapped {
+            self.window.paint_unsnapped_quad(fill(bounds, color));
         } else {
             self.window.paint_quad(fill(bounds, color));
         }
@@ -1659,7 +1706,7 @@ mod run_tests {
         impl sprite::Canvas for Divider {
             fn rect(&mut self, [x, y, w, h]: [f32; 4], c: sprite::Color) {
                 let bounds = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
-                self.0.0.push((bounds, Rgba { r: c.r, g: c.g, b: c.b, a: c.a }));
+                self.0.0.push((bounds, Rgba { r: c.r, g: c.g, b: c.b, a: c.a }, false));
             }
             fn polygon(&mut self, _: &[(f32, f32)], _: sprite::Color) { unreachable!() }
             fn stroke(&mut self, _: &[(f32, f32)], _: sprite::Color, _: f32) { unreachable!() }
@@ -1676,7 +1723,7 @@ mod run_tests {
         assert_eq!(layer, Bounds::new(point(px(0.), px(7.)), size(px(320.), px(2.))));
         let mut scene = Scene::default();
         scene.push_layer(layer.scale(1.));
-        for (bounds, color) in &batch.0 {
+        for (bounds, color, _) in &batch.0 {
             scene.insert_primitive(Quad {
                 bounds: bounds.scale(1.),
                 content_mask: ContentMask { bounds: layer.scale(1.) },
@@ -1687,7 +1734,7 @@ mod run_tests {
         scene.pop_layer();
         scene.finish();
         assert_eq!(scene.quads.len(), 80);
-        for (quad, (bounds, _)) in scene.quads.iter().zip(&batch.0) {
+        for (quad, (bounds, _, _)) in scene.quads.iter().zip(&batch.0) {
             assert_eq!(quad.order, scene.quads[0].order);
             assert_eq!(quad.bounds, bounds.scale(1.));
         }
@@ -1721,6 +1768,54 @@ mod run_tests {
         assert_eq!(sprite_rule(1.3, 2.625), 3.);
         assert_eq!(sprite_rule(0.2, 1.), 1.);
         assert_eq!(sprite_rule(0., 3.), 1.);
+    }
+
+    #[test]
+    fn box_lines_stay_centered_across_strikes_and_match_rest() {
+        use graffitty_terminal_core::sprite;
+        struct Rec(Vec<[f32; 4]>);
+        impl sprite::Canvas for Rec {
+            fn rect(&mut self, r: [f32; 4], _: sprite::Color) { self.0.push(r); }
+            fn polygon(&mut self, _: &[(f32, f32)], _: sprite::Color) {}
+            fn stroke(&mut self, _: &[(f32, f32)], _: sprite::Color, _: f32) {}
+        }
+        let fg = sprite::Color { r: 1., g: 1., b: 1., a: 1. };
+        let backing = 2.;
+        let rest_thick = 2.;
+        // Test even rest cell (22.0 pt -> 44 px), odd rest cell (21.5 pt -> 43 px),
+        // and fractional rest cell (18.5 pt @ 2.0x -> 37 px, 18.2 pt -> 36.4 px).
+        for cell_h in [22.0_f32, 21.5, 18.2] {
+            let cy_frac = super::box_center_frac(cell_h, rest_thick, backing);
+            // At rest (scale = 1.0) on integer cells, aligned matches integer `sprite::draw`.
+            if (cell_h * backing - (cell_h * backing).round()).abs() < 1e-3 {
+                let h = (cell_h * backing).round();
+                let cell = sprite::Cell { x: 0., y: 0., w: 20., h };
+                let (mut a, mut b) = (Rec(vec![]), Rec(vec![]));
+                sprite::draw_box_aligned(&mut a, cell, [10., h * cy_frac], fg, rest_thick, '─' as u32);
+                sprite::draw(&mut b, cell, fg, rest_thick, '─' as u32);
+                assert_eq!((a.0[0][1], a.0[0][3]), (b.0[0][1], b.0[0][3]));
+            }
+            // Across strikes 2.0, 2.5, 3.0, 3.5, normalized center and thickness stay invariant.
+            for strike in [2.0_f32, 2.5, 3.0, 3.5] {
+                let scale = strike / backing;
+                let ch = cell_h * scale;
+                let thick = (rest_thick * scale).max(1.);
+                for row in 0..8 {
+                    let y = row as f32 * ch;
+                    let top = (y * backing).round();
+                    let bot = ((y + ch) * backing).round();
+                    let cell = sprite::Cell { x: 0., y: top, w: 20., h: bot - top };
+                    let cy = (y + ch * cy_frac) * backing - top;
+                    let mut rec = Rec(vec![]);
+                    sprite::draw_box_aligned(&mut rec, cell, [10., cy], fg, thick, '─' as u32);
+                    assert_eq!(rec.0.len(), 1);
+                    let [_, ry, _, rh] = rec.0[0];
+                    let norm_cy = (ry + rh * 0.5) / (ch * backing) - row as f32;
+                    assert!((norm_cy - cy_frac).abs() < 1e-4, "cell_h={cell_h} strike={strike} row={row}");
+                    assert!((rh / scale - rest_thick).abs() < 1e-4);
+                }
+            }
+        }
     }
 
     #[test]

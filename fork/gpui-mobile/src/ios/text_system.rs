@@ -359,13 +359,16 @@ impl IosTextSystemState {
     fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
         let font = &self.fonts[params.font_id.0];
         let scale = Transform2F::from_scale(params.scale_factor);
-        Ok(recti_to_bounds_device_pixels(font.raster_bounds(
+        let bounds = recti_to_bounds_device_pixels(font.raster_bounds(
             params.glyph_id.0,
             params.font_size.into(),
             scale,
             HintingOptions::None,
             font_kit::canvas::RasterizationOptions::GrayscaleAa,
-        )?))
+        )?);
+        // Graffitty: as on macOS, a transparent edge, which a glyph drawn
+        // between device pixels samples.
+        Ok(bounds.dilate(DevicePixels(1)))
     }
 
     fn rasterize_glyph(

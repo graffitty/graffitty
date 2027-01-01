@@ -420,6 +420,9 @@ pub struct Panels {
     /// Layer-level pane strip opacity (kept at 1.0 during FitMotion now that
     /// each strip carries its own per-strip alpha).
     pub(super) strip_fade: Cell<f32>,
+    /// Each strip as drawn in the last frame, with its pane, in every tab layer.
+    #[cfg(feature = "e2e")]
+    pub(super) drawn_strips: std::cell::RefCell<Vec<(String, [f32; 4], [f32; 4])>>,
     /// The window's display scale, set by the workspace before it paints the
     /// pane headers: their icons rasterize for it (`pane_header_element`).
     pub(super) header_display_scale: Cell<f32>,
@@ -770,6 +773,8 @@ impl Panels {
             began: Instant::now(),
             timer_wake: None,
             strip_fade: Cell::new(1.),
+            #[cfg(feature = "e2e")]
+            drawn_strips: Default::default(),
             header_display_scale: Cell::new(2.),
             overlays: Default::default(),
         }
@@ -3118,6 +3123,7 @@ impl Desktop {
         }
         let Some(handle) = target.host_window.downcast::<Desktop>() else { return Ok(()) };
         let (target_owner, target_generation) = (target.strip_owner, target.connection_generation);
+        let arrive = self.hand_over();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |ui, window, cx| {
                 if ui.attention.epoch() != epoch || ui.messages.server_lost() || !elsewhere_handoff_still_valid(
@@ -3130,6 +3136,7 @@ impl Desktop {
                 ) {
                     return;
                 }
+                arrive(ui, window, cx);
                 let result = ui.focus_agent(&address, fit);
                 // Its tab may show on another monitor of that server's group:
                 // only the window that reveals it is activated.
@@ -3552,6 +3559,11 @@ impl Desktop {
             let interactive = interactive && !blocked;
             animated |= frame.animated_text;
             if !rects.contains_key(&key) { continue; }
+            #[cfg(feature = "e2e")]
+            let pane = rects[&key];
+            #[cfg(feature = "e2e")]
+            self.mod_panels.borrow().drawn_strips.borrow_mut().push((key.clone(), [x, y, w, h],
+                [ox + (pane[0] - area[0]) * scale, oy + (pane[1] - area[1]) * scale, pane[2] * scale, pane[3] * scale]));
             let draw_scale = (w / frame.size.0.max(1.)).min(h / frame.size.1.max(1.)).max(0.01);
             let scaled = (draw_scale - 1.).abs() > 1e-3;
             let strip_tips: Vec<(usize, Rect, String)> = if interactive && !self.touch.enabled {
@@ -4338,11 +4350,6 @@ impl Desktop {
             return Vec::new();
         }
         let deliberate_proj = self.deliberate_projection(win, area);
-        if self.fit_motion.is_none() && !pane_header::show_status_strip(deliberate_proj.0) {
-            strip_fade.set(0.);
-            last_strips.clear();
-            return Vec::new();
-        }
         let vp_w = f32::from(win.viewport_size().width);
         let vp_h = f32::from(win.viewport_size().height) - self.chrome_height();
         let bounds = [
@@ -4396,9 +4403,6 @@ impl Desktop {
                         prior: &BTreeMap<String, ([f32; 4], [f32; 4])>|
          -> (BTreeMap<String, [f32; 4]>, BTreeMap<String, ([f32; 4], [f32; 4])>) {
             let mut updated = prior.clone();
-            if !pane_header::show_status_strip(proj.0) {
-                return (BTreeMap::new(), updated);
-            }
             let exposed = exposed_headers.get_or_init(|| {
                 if live {
                     return self.pane_scene.frame.stack().exposed_headers(pane_header::HEIGHT)
@@ -4493,7 +4497,7 @@ impl Desktop {
                                 && r[1] + r[3] > owner[1])
                     });
                     let from = from.or_else(|| {
-                        if same_fit || !pane_header::show_status_strip(start_proj.0) {
+                        if same_fit {
                             return None;
                         }
                         let (start_placed, _) = solve_at(start_proj, placements);

@@ -227,7 +227,7 @@ def play(t):
     t.settle(20)
     unrelated, elsewhere = t.state()["pane"], t.state()["tab"]
     shells = t.pid(owner), t.pid(unrelated)
-    t.gft("pane", "run", "--side", "right", "--of", address(browser))
+    t.gft("pane", "run", "--side", f"right:{address(browser)}")
     t.wait(lambda: len(t.tab_panes(tab)) == 3, "A terminal asked for beside the browser joins its tab")
     temporary = next(p for p in t.tab_panes(tab) if p not in (browser, owner))
     shell = t.pid(temporary)

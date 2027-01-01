@@ -275,6 +275,10 @@ impl Desktop {
             let track = Track { direction, width, target: target.is_some() };
             self.remote_swipe.active = Some(Active { track, target, progress: 0. });
             // Graffitty opens the target workspace as the swipe starts.
+            if let Some(target) = target {
+                // Its panels line up with this window's before both are drawn.
+                let _ = target.update(cx, |incoming, window, cx| incoming.follow_docks(window, cx));
+            }
             if let Some(desktop) = target.and_then(|t| t.entity(cx).ok()) {
                 let host = cx.weak_entity();
                 desktop.update(cx, |incoming, _| incoming.remote_swipe.guest = Some(host));

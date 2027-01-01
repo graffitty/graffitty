@@ -24,7 +24,7 @@ Do not discover another tab's token or unset the thread ID to guess a destinatio
 Create a chromium only if no existing surface satisfies the task:
 
 ```sh
-gft chromium new --url http://localhost:3000 --side right   # or --side below --of t2
+gft chromium new --url http://localhost:3000 --side right   # or --side below:t2
 ```
 
 Without `--side` (or `--at X,Y --size WxH` in a floating tab) the pane is

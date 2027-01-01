@@ -23,17 +23,17 @@ def prepare(out):
   'cd /home/demo; git init -q; git config user.name Demo; git config user.email demo@example.invalid; cp /recording/spec.txt .; echo ".*" > .gitignore; git add -f .gitignore spec.txt; git commit -qm "Add website specification"; echo "- Clear call to action" >> spec.txt'],capture_output=True)
  (fixture/'.zshrc').write_text('export TERM=xterm-ghostty\nHISTFILE=/dev/null\nPROMPT="%~ $ "\nRPROMPT=""\nPROMPT_EOL_MARK=""\nunsetopt PROMPT_SP\nexport GIT_PAGER=cat\n'+
   'source /opt/fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh\nsource /recording/integration.sh\n'+
-  '\n'.join(f'{provider}() {{ print {provider} > /recording/launch-$DEMO_KEY; exit; }}' for provider in ['codex','claude'])+'\ngft() { [[ $1 == node && $2 == slack-send ]] && { print slack-send-demo > /recording/launch-$DEMO_KEY; exit; }; }\nprintf "\\033[2J\\033[H"\n')
+  '\n'.join(f'{provider}() {{ print {provider} > /recording/launch-$DEMO_KEY; exit; }}' for provider in ['codex','claude'])+'\ngft() { [[ $1 == node && $2 == slack-send ]] && { print slack-send > /recording/launch-$DEMO_KEY; exit; }; }\nprintf "\\033[2J\\033[H"\n')
  (fixture/'shell.sh').write_text("""#!/bin/sh
  export DEMO_KEY=$$
  env XDG_CONFIG_HOME="""+shlex.quote(str(Path.home()/'.config'))+""" podman --connection podman-machine-default exec -it -e ZDOTDIR=/recording -e DEMO_KEY -w /home/demo """+container+""" runuser -u demo -- /bin/zsh -d -i
  kind=$(cat "$DEMO_RUNTIME/launch-$DEMO_KEY" 2>/dev/null)
  case "$kind" in
-  codex|claude|slack-send-demo) printf '%s\\n' "$TERM" > "$DEMO_RUNTIME/term-$kind" ;;
+  codex|claude|slack-send) printf '%s\\n' "$TERM" > "$DEMO_RUNTIME/term-$kind" ;;
  esac
  case "$kind" in
-  codex|claude) exec "$GRAFFITTY_BIN" dev "$kind-mock" --config "$DEMO_RUNTIME/$kind.json" ;;
-  slack-send-demo) exec "$GRAFFITTY_BIN" dev slack-send-demo ;;
+  codex|claude) exec "$GRAFFITTY_BIN" dev node-mock "$kind" --config "$DEMO_RUNTIME/$kind.json" ;;
+  slack-send) exec "$GRAFFITTY_BIN" dev node-mock slack-send ;;
  esac
  """);(fixture/'shell.sh').chmod(0o700)
  return fixture, container

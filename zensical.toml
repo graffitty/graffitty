@@ -30,6 +30,7 @@ nav = [
     { "Filetree" = "everyday-use/filetree.md" },
     { "Touch controls" = "everyday-use/touch-controls.md" },
     { "Dictation" = "everyday-use/dictation.md" },
+    { "Hand gestures (experimental)" = "everyday-use/hand-gestures.md" },
     { "Command line" = "everyday-use/cli.md" },
   ] },
   { "Customize" = [
@@ -102,6 +103,7 @@ nav = [
       { "Chromium architecture" = "developers/internals/chromium-prototype.md" },
       { "Hidden browser capture" = "developers/internals/chromium-hidden-capture.md" },
       { "Korean input" = "developers/internals/korean-input.md" },
+      { "Remote panes in one space" = "developers/internals/remote-panes.md" },
     ] },
   ] },
   { "Changelog" = "CHANGELOG.md" },
