@@ -18,6 +18,10 @@ from shared_libraries import bundle, needed
 from abi import audit
 
 CHROMIUM_FILES = ("graffitty_chromium", "libcef.so", "icudtl.dat", "LICENSE.txt", "CREDITS.html")
+ONNXRUNTIME_NOTICES = (
+    ("LICENSE", "ONNXRuntime-LICENSE.txt"),
+    ("ThirdPartyNotices.txt", "ONNXRuntime-ThirdPartyNotices.txt"),
+)
 NOTICES = (
     ("LICENSE", "Graffitty-LICENSE.txt"),
     ("NOTICE", "Graffitty-NOTICE.txt"),
@@ -59,6 +63,8 @@ def parse(argv=None):
     parser.add_argument("--chromium-runtime", type=Path, required=True, help="Matching complete Linux CEF host runtime")
     parser.add_argument("--filetree-runtime", type=Path, default=ROOT / "dist/filetree",
                         help="Bundled filetree from tools/build_filetree_runtime.py")
+    parser.add_argument("--onnxruntime", type=Path,
+                        help="Extracted Microsoft ONNX Runtime folder (for license notices)")
     return parser, parser.parse_args(argv)
 
 
@@ -72,6 +78,9 @@ def missing_inputs(args, arch):
         problems.append("The filetree runtime was built for another platform")
     problems += [f"Missing Chromium runtime file: {name}" for name in CHROMIUM_FILES
                  if not (args.chromium_runtime / name).is_file()]
+    if args.onnxruntime is not None:
+        problems += [f"Missing ONNX Runtime notice file: {src}" for src, _ in ONNXRUNTIME_NOTICES
+                     if not (args.onnxruntime / src).is_file()]
     return problems
 
 
@@ -115,6 +124,9 @@ def stage_licenses(args, arch, output):
         shutil.copy2(path, licenses / ("filetree-" + path.name))
     for path, name in NOTICES:
         shutil.copy2(ROOT / path, licenses / name)
+    if args.onnxruntime is not None:
+        for src, name in ONNXRUNTIME_NOTICES:
+            shutil.copy2(args.onnxruntime / src, licenses / name)
 
 
 def source_state():

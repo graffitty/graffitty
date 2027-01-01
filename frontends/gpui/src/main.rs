@@ -34,7 +34,6 @@ mod context_menu;
 mod desktop_pointer;
 mod desktop_text;
 mod dictation;
-#[cfg(target_os = "macos")]
 mod hand_camera;
 mod hands;
 mod hand_carry;

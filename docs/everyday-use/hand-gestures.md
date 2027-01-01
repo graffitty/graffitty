@@ -4,18 +4,19 @@
 
     This feature is experimental. The gestures, the **F4** key binding and the hand model can change in any release.
 
-**Press F4** on a Mac to open **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Hand Gestures (Experimental)**. Then:
+Open **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Hand Gestures (Experimental)**. On a Mac, **F4** does the same. Then:
 
 1. Click **Download hand model** in the panel. This is needed once.
-2. Allow camera access when macOS asks.
+2. Allow camera access if your system asks.
 3. Show your left palm to the camera, then point and move. The workspace follows your fingertip.
 
-Press **F4** again to close the panel and stop the camera.
+Choose the menu item again, or press **F4** on a Mac, to close the panel and stop the camera.
 
 ## What you should know first
 
-- **Mac only.** Other platforms do not track hands yet.
-- **The camera is used only while the panel is open.** Closing the panel, or switching **Camera** off, stops it. Tracking runs on your Mac; no camera images leave it.
+- **macOS, Windows and Linux.** Phones and tablets do not track hands.
+- **F4 is the key on a Mac only.** On Windows and Linux, F4 stays with terminal programs: use the menu, or bind `HandGestures` in the [keyboard reference](../customize/keyboard-reference.md).
+- **The camera is used only while the panel is open.** Closing the panel, or switching **Camera** off, stops it. Tracking runs on your computer; no camera images leave it.
 - **The model is a separate download.** Graffitty uses the MediaPipe Hand Landmarker model (Apache-2.0), a 15.5 MB download from `cdn.graffitty.com`. Graffitty checks each file's size and SHA-256 before using it.
 - **Remove hand model** in the panel deletes the download. It is kept in `~/.local/share/graffitty/models/hand-gestures/`.
 
@@ -129,20 +130,36 @@ This works while [Multi-Monitor](multi-window.md) is on. Show your left palm, th
 | Control | What it does |
 | --- | --- |
 | **Camera** | Turns the camera off or on. Tracking stops with it. |
+| **Automatic** and the camera names | Shown when two or more cameras are connected. See [Choose the camera](#choose-the-camera). |
 | **Act on gestures** | Off: gestures are still shown in the preview but do nothing. Use it to practise. |
 | **Pause in background** | On (default): tracking pauses while another app is in front. |
 | **Save recording** | Saves the last 30 seconds of hand positions, with no camera images, to `~/.local/state/graffitty/hand-recordings/`. Attach it when reporting a gesture that did not work. |
 | **Remove hand model** | Deletes the downloaded model. |
 
 - **Act on gestures** has no default key. Find it in the command palette, or bind `ToggleGestureActions` in the [keyboard reference](../customize/keyboard-reference.md). `HandGestures` is the **F4** action.
-- If the panels are hidden, **F4** still starts tracking. Show the panels to see the controls.
+- If the panels are hidden, opening Hand Gestures still starts tracking. Show the panels to see the controls.
 - Drag the panel's title to another dock, or pull it out into its own window. Click the title to fold it. Tracking continues while folded.
+
+## Choose the camera
+
+With two or more cameras connected, the panel lists **Automatic** and each camera by its system name. Click one to use it.
+
+- **Automatic** uses the built-in camera first, then an external one. Virtual cameras come last.
+- Graffitty remembers your choice. While that camera is not connected, it uses the automatic choice and returns to your camera when you plug it in again.
+- The list updates within a few seconds when you plug a camera in or out.
+- If the camera in use is unplugged, Graffitty switches to another one. With none left, the panel says **The camera was disconnected.** or **No camera found.**
+- Listing cameras does not ask for camera access. The system asks only when a camera starts.
 
 <details>
 <summary>The camera does not start</summary>
 
-- **Allow camera access** in System Settings → Privacy & Security → Camera, then press **F4** twice.
+- **Allow camera access**, then switch **Camera** on again:
+    - macOS: System Settings → Privacy & Security → Camera.
+    - Windows: Settings → Privacy & security → Camera, and allow desktop apps.
+    - Linux: add your user to the `video` group, then sign in again.
 - **No camera found:** connect a camera and switch **Camera** on again.
+- **Another app is using the camera:** close that app, then switch **Camera** on again.
+- **The camera was disconnected:** plug it in, or choose another camera, then switch **Camera** on again.
 - **Hand gestures could not start:** click **Remove hand model**, then download it again.
 
 </details>

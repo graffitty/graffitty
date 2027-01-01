@@ -66,6 +66,43 @@ class ReleaseTest(unittest.TestCase):
             self.assertIn(package, dockerfile.split(), package)
         self.assertIn("FROM ubuntu:22.04", dockerfile, "the glibc 2.35 baseline")
 
+    def test_onnxruntime_linux_release_pins_both_arches_and_dynamic_link_env(self):
+        for arch in ("arm64", "x86_64"):
+            url, digest, folder = build_native.ONNXRUNTIME_RELEASES[arch]
+            self.assertTrue(url.startswith("https://github.com/microsoft/onnxruntime/releases/download/"))
+            self.assertEqual(len(digest), 64)
+            self.assertIn(build_native.ONNXRUNTIME_VERSION, folder)
+        env = build_native.gpui_env(Path("/cache/ort"), {"RUSTFLAGS": "-C target-cpu=generic"})
+        self.assertEqual(env["ORT_LIB_PATH"], "/cache/ort/lib")
+        self.assertEqual(env["ORT_PREFER_DYNAMIC_LINK"], "1")
+        self.assertEqual(env["RUSTFLAGS"], "-C target-cpu=generic -C link-arg=-Wl,-rpath,/cache/ort/lib")
+
+    def test_prepare_onnxruntime_extracts_cleanly_in_shared_cache(self):
+        import hashlib
+        import io
+        import tarfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cache, build = root / "cache", root / "build"
+            cache.mkdir()
+            build.mkdir()
+            folder = f"onnxruntime-linux-x64-{build_native.ONNXRUNTIME_VERSION}"
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+                for rel, body in ((f"{folder}/lib/libonnxruntime.so.1", b"\x7fELF"), (f"{folder}/LICENSE", b"MIT\n")):
+                    info = tarfile.TarInfo(rel)
+                    info.size = len(body)
+                    tar.addfile(info, io.BytesIO(body))
+            payload = buf.getvalue()
+            (cache / f"{folder}.tgz").write_bytes(payload)
+            fake = {"x86_64": ("https://example.invalid/ort.tgz", hashlib.sha256(payload).hexdigest(), folder)}
+            with patch.dict(build_native.ONNXRUNTIME_RELEASES, fake, clear=False):
+                runtime = build_native.prepare_onnxruntime("x86_64", build, cache)
+            self.assertTrue((runtime / "lib/libonnxruntime.so.1").is_file())
+            self.assertTrue((cache / f"{folder}.tgz").is_file(), "cached archive kept intact")
+
 
 if __name__ == "__main__":
     unittest.main()

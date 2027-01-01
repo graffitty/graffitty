@@ -9,7 +9,7 @@ license = "Apache-2.0"
 rust-embed = { version = "8", features = ["debug-embed", "include-exclude"] }
 zeroize = "1"
 graffitty-world-installer = { path = "../../crates/world-installer" }
-# The gesture rules and the model download everywhere; inference on macOS only.
+# All targets share gesture rules and model downloads. Desktop targets enable inference.
 graffitty-hand-tracking = { path = "../../crates/hand-tracking", default-features = false }
 graffitty-world-bevy = { path = "world-bevy", optional = true }
 # Landscape settings parse in every build, not only world-preview.
@@ -79,6 +79,9 @@ core-foundation = "0.10"
 raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
+graffitty-hand-tracking = { path = "../../crates/hand-tracking", features = ["inference"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
+windows-core = "0.62.2"
 # Only to select its renderer (`windows-wgpu`); gpui_platform brings the platform.
 gpui_windows = { package = "gpui-pre-windows", version = "=0.3.12", optional = true, default-features = false }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
@@ -88,6 +91,9 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graph
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["x11", "wayland"] }
 x11rb = "0.13"
 raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+graffitty-hand-tracking = { path = "../../crates/hand-tracking", features = ["inference"] }
 
 # Filtered layers on the wgpu renderer (session_transition's zoom).
 [target.'cfg(not(target_os = "macos"))'.dependencies]

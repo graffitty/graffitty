@@ -3,9 +3,9 @@ use super::*;
 use graffitty_hand_tracking::{Action, Gestures, Hand, model, recording::Recorder};
 use std::time::{Duration, Instant};
 
-/// Hand gestures run on macOS only. Elsewhere, phones and tablets
-/// included, the panel never opens and no model is read or downloaded.
-pub(super) const SUPPORTED: bool = cfg!(target_os = "macos");
+/// Hand gestures run on macOS, Windows and Linux. On phones and tablets
+/// the panel never opens and no model is read or downloaded.
+pub(super) const SUPPORTED: bool = cfg!(hand_camera);
 
 /// The downloaded hand model, under `models` in the app data directory.
 /// The app never ships it: the panel downloads, checks and removes it.
@@ -18,8 +18,21 @@ pub(super) fn model_store() -> Option<&'static model::Store> {
     Some(STORE.get_or_init(|| model::Store::new(root)))
 }
 
+/// How often the camera list is read again while the panel is open, so a
+/// camera plugged in or out shows within this time.
+#[cfg(hand_camera)]
+const CAMERA_LIST_EVERY: Duration = Duration::from_secs(2);
+
+/// The camera to open: the remembered one while it is connected, else
+/// `None`, the automatic choice.
+#[cfg(hand_camera)]
+pub(super) fn camera_choice(cameras: &[hand_camera::Device], remembered: Option<&str>) -> Option<String> {
+    let id = remembered?;
+    cameras.iter().any(|camera| camera.id == id).then(|| id.to_owned())
+}
+
 /// The camera may start: a checked model is in place and no job changes it.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(hand_camera), allow(dead_code))]
 fn model_ready(status: &model::Status) -> bool {
     status.installed && !status.busy()
 }
@@ -28,6 +41,7 @@ fn model_ready(status: &model::Status) -> bool {
 struct Owner(Option<WeakEntity<Desktop>>);
 impl Global for Owner {}
 
+#[cfg_attr(not(hand_camera), allow(dead_code))]
 pub(super) struct Panel {
     pub open: bool,
     pub camera: bool,
@@ -38,8 +52,25 @@ pub(super) struct Panel {
     pub hands: Vec<Hand>,
     pub gestures: Gestures,
     pub aspect: f32,
-    #[cfg(target_os = "macos")]
+    #[cfg(hand_camera)]
     pub capture: Option<hand_camera::Camera>,
+    /// The connected cameras, the automatic choice first. Read again every
+    /// [`CAMERA_LIST_EVERY`] while the panel is open.
+    #[cfg(hand_camera)]
+    pub cameras: Vec<hand_camera::Device>,
+    /// The camera the user chose, remembered in hand-panel.json. `None`, or
+    /// one that is not connected, means the automatic choice.
+    pub camera_id: Option<String>,
+    /// The first camera list arrived: the camera waits for it.
+    listed: bool,
+    /// The list is being read on a timer.
+    watching: bool,
+    /// What the running camera was opened with ([`camera_choice`]).
+    opened: Option<String>,
+    /// An unplugged camera switched to another one that has shown no frame
+    /// yet. A second loss now is explained, so a camera that never delivers
+    /// cannot loop.
+    switched: bool,
     pub fps: f32,
     last_frame: Option<Instant>,
     recorder: Recorder,
@@ -62,8 +93,15 @@ impl Default for Panel {
             hands: vec![],
             gestures: Default::default(),
             aspect: 4. / 3.,
-            #[cfg(target_os = "macos")]
+            #[cfg(hand_camera)]
             capture: None,
+            #[cfg(hand_camera)]
+            cameras: vec![],
+            camera_id: None,
+            listed: false,
+            watching: false,
+            opened: None,
+            switched: false,
             fps: 0.,
             last_frame: None,
             recorder: Default::default(),
@@ -76,16 +114,67 @@ impl Default for Panel {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(hand_camera), allow(dead_code))]
 impl Panel {
     fn load_preferences(&mut self, data: &Value) {
         self.background_pause = data["pause_in_background"].as_bool().unwrap_or(true);
+        self.camera_id = data["camera"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
     }
 
     fn preferences(&self) -> Value {
         json!({
             "pause_in_background": self.background_pause,
+            "camera": self.camera_id,
         })
+    }
+
+    /// The user chose a camera in the panel; `None` is Automatic. The camera
+    /// turns on and reopens when the choice differs from the one running.
+    pub(super) fn choose_camera(&mut self, id: Option<String>) {
+        self.camera_id = id;
+        self.camera = true;
+        self.switched = false;
+        self.reopen_if_changed();
+    }
+
+    /// A new camera list. True when it differs from the last one. The
+    /// running camera reopens when the choice changed: the remembered
+    /// camera came back, or left.
+    #[cfg(hand_camera)]
+    fn list_cameras(&mut self, cameras: Vec<hand_camera::Device>) -> bool {
+        let changed = !self.listed || self.cameras != cameras;
+        self.listed = true;
+        if changed {
+            self.cameras = cameras;
+            self.reopen_if_changed();
+        }
+        changed
+    }
+
+    /// What the camera opens with now: the remembered camera while it is
+    /// connected; the automatic choice otherwise, and while a camera that
+    /// took over after an unplug has shown no frame yet.
+    #[cfg(hand_camera)]
+    fn camera_to_open(&self) -> Option<String> {
+        if self.switched {
+            return None;
+        }
+        camera_choice(&self.cameras, self.camera_id.as_deref())
+    }
+
+    fn reopen_if_changed(&mut self) {
+        #[cfg(hand_camera)]
+        if self.capture.is_some() && self.camera_to_open() != self.opened {
+            self.capture = None;
+            self.status.clear();
+        }
+    }
+
+    /// The camera in use was unplugged. True when another one may take
+    /// over; false when the one that took over was lost before it showed a
+    /// frame, so the loss is explained.
+    fn switch_after_unplug(&mut self) -> bool {
+        !std::mem::replace(&mut self.switched, true)
     }
 
     /// One tracked frame through the recogniser at its capture time.
@@ -95,6 +184,7 @@ impl Panel {
             let rate = 1. / at.saturating_duration_since(prev).as_secs_f32().max(0.001);
             self.fps = if self.fps == 0. { rate } else { self.fps * 0.8 + rate * 0.2 };
         }
+        self.switched = false;
         self.hands = hands;
         self.aspect = aspect;
         let time = at.saturating_duration_since(self.epoch).as_secs_f64();
@@ -111,7 +201,7 @@ impl Panel {
 
 /// A session step ends the batch: the rest of it belonged to the session
 /// it left.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(hand_camera), allow(dead_code))]
 fn until_session(mut events: Vec<Action>) -> Vec<Action> {
     if let Some(i) = events.iter().position(|a| matches!(a, Action::Session(d) if *d != 0)) {
         events.truncate(i + 1);
@@ -154,6 +244,8 @@ impl Desktop {
                 {
                     self.hands.load_preferences(&data);
                 }
+                #[cfg(hand_camera)]
+                self.watch_cameras(cx);
                 // Learn the download size for the panel. Nothing is
                 // downloaded until the user asks.
                 if let Some(store) = model_store() {
@@ -180,7 +272,7 @@ impl Desktop {
             }
         }
         if !h.open || !h.camera {
-            #[cfg(target_os = "macos")]
+            #[cfg(hand_camera)]
             {
                 h.capture = None;
             }
@@ -228,13 +320,45 @@ impl Desktop {
     }
 
     pub(super) fn poll_hands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
+        #[cfg(hand_camera)]
         self.poll_camera(window, cx);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(hand_camera))]
         let _ = (window, cx);
     }
 
-    #[cfg(target_os = "macos")]
+    /// Reads the camera list off the UI thread now and every
+    /// [`CAMERA_LIST_EVERY`] while the panel is open. Listing never asks
+    /// for camera access.
+    #[cfg(hand_camera)]
+    fn watch_cameras(&mut self, cx: &mut Context<Self>) {
+        if self.hands.watching {
+            return;
+        }
+        self.hands.watching = true;
+        cx.spawn(async move |ui, cx| {
+            loop {
+                let cameras = cx.background_executor().spawn(async { hand_camera::devices() }).await;
+                let open = ui.update(cx, |ui, cx| {
+                    if !ui.hands.open {
+                        ui.hands.watching = false;
+                        ui.hands.listed = false;
+                        return false;
+                    }
+                    if ui.hands.list_cameras(cameras) {
+                        cx.notify();
+                    }
+                    true
+                });
+                if !open.unwrap_or(false) {
+                    return;
+                }
+                cx.background_executor().timer(CAMERA_LIST_EVERY).await;
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(hand_camera)]
     fn poll_camera(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.hands.open && !self.hands.running && self.hands.peer.is_none() {
             return;
@@ -249,7 +373,10 @@ impl Desktop {
         let ready = model.as_ref().is_some_and(model_ready);
         // A running download repaints the panel's progress.
         let working = self.hands.open && model.as_ref().is_some_and(|m| m.busy());
+        // The camera waits for the first camera list, so it opens the
+        // remembered camera at once instead of switching to it.
         let capture = ready
+            && self.hands.listed
             && self.hands.open
             && self.hands.camera
             && (active || !self.hands.background_pause);
@@ -275,7 +402,7 @@ impl Desktop {
             self.hands.gestures = Gestures::default();
             if model.is_none() {
                 self.hands.status = self.label("Hand gestures could not start.");
-            } else if ready && self.hands.camera {
+            } else if ready && self.hands.camera && self.hands.listed {
                 self.hands.status = self.label("Paused while Graffitty is in the background.");
             } else if !ready {
                 self.hands.status.clear();
@@ -285,12 +412,27 @@ impl Desktop {
             let frames = (|| {
                 if h.capture.is_none() {
                     let store = model_store().ok_or("no app data directory")?;
-                    h.capture = Some(hand_camera::Camera::start(store.clone())?);
+                    // After an unplug the list may still name the lost
+                    // camera for a moment: open the automatic choice.
+                    let choice = h.camera_to_open();
+                    h.capture = Some(hand_camera::Camera::start(store.clone(), choice.clone())?);
+                    h.opened = choice;
                     h.status.clear();
                 }
                 h.capture.as_mut().unwrap().poll()
             })();
             match frames {
+                // Unplugged: the next poll opens the automatic choice, or
+                // reports that no camera is left.
+                Err(error) if error == hand_camera::DISCONNECTED && h.switch_after_unplug() => {
+                    eprintln!("Hand camera: {error} Switching to another camera.");
+                    h.capture = None;
+                    h.last_frame = None;
+                    h.fps = 0.;
+                    h.hands.clear();
+                    h.gestures = Gestures::default();
+                    h.wait_idle = true;
+                }
                 Err(error) => {
                     eprintln!("Hand camera: {error}");
                     let state = h
@@ -298,8 +440,7 @@ impl Desktop {
                         .as_ref()
                         .map(|c| c.state())
                         .unwrap_or(hand_camera::State::Failed);
-                    let message = hand_panel::camera_text(Some(state), false)
-                        .unwrap_or("Hand gestures could not start.");
+                    let message = hand_panel::failure_text(state, &error);
                     h.last_frame = None;
                     h.gestures = Gestures::default();
                     h.camera = false;
@@ -368,6 +509,10 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{Action, Panel, model, model_ready, until_session};
+    #[cfg(hand_camera)]
+    use super::camera_choice;
+    #[cfg(hand_camera)]
+    use crate::hand_camera::Device;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -380,6 +525,80 @@ mod tests {
         reopened.load_preferences(&panel.preferences());
         assert!(!reopened.background_pause);
         assert!(reopened.actions);
+    }
+
+    #[cfg(hand_camera)]
+    fn device(id: &str) -> Device {
+        Device { id: id.into(), name: format!("Camera {id}") }
+    }
+
+    #[cfg(hand_camera)]
+    #[test]
+    fn the_chosen_camera_is_remembered_and_automatic_while_it_is_absent() {
+        let mut panel = Panel::default();
+        panel.choose_camera(Some("usb".into()));
+        assert!(panel.camera, "choosing a camera turns it on");
+        let mut reopened = Panel::default();
+        reopened.load_preferences(&panel.preferences());
+        assert_eq!(reopened.camera_id.as_deref(), Some("usb"));
+        // Not connected: the automatic choice, and the choice is kept.
+        assert_eq!(camera_choice(&[device("built-in")], reopened.camera_id.as_deref()), None);
+        assert_eq!(camera_choice(&[], Some("usb")), None);
+        assert_eq!(camera_choice(&[device("built-in"), device("usb")], reopened.camera_id.as_deref()).as_deref(), Some("usb"));
+        assert_eq!(camera_choice(&[device("built-in"), device("usb")], None), None);
+        // Automatic is saved as no camera; so are an empty or missing one.
+        panel.choose_camera(None);
+        assert!(panel.preferences()["camera"].is_null());
+        for data in [serde_json::json!({}), serde_json::json!({"camera": ""}), serde_json::json!({"camera": 3})] {
+            reopened.load_preferences(&data);
+            assert_eq!(reopened.camera_id, None);
+        }
+    }
+
+    #[cfg(hand_camera)]
+    #[test]
+    fn the_camera_list_reports_a_change_once() {
+        let mut panel = Panel::default();
+        assert!(panel.list_cameras(vec![]), "the first list always counts: the camera waits for it");
+        assert!(!panel.list_cameras(vec![]));
+        assert!(panel.list_cameras(vec![device("a")]), "plugged in");
+        assert!(!panel.list_cameras(vec![device("a")]));
+        assert!(panel.list_cameras(vec![device("a"), device("b")]));
+        assert!(panel.list_cameras(vec![device("b")]), "unplugged");
+        assert_eq!(panel.cameras, [device("b")]);
+    }
+
+    #[test]
+    fn an_unplugged_camera_switches_once_then_explains() {
+        let mut panel = Panel::default();
+        assert!(panel.switch_after_unplug());
+        assert!(!panel.switch_after_unplug(), "lost again before any frame: explain");
+        // A frame from the camera that took over: the next loss switches again.
+        panel.track(vec![], 1., Instant::now(), false);
+        assert!(panel.switch_after_unplug());
+        // Choosing a camera by hand starts over.
+        panel.choose_camera(None);
+        assert!(panel.switch_after_unplug());
+    }
+
+    /// The list still names the unplugged camera until it is read again.
+    /// The camera that takes over opens as the automatic choice, so the
+    /// fresh list does not reopen it a second time.
+    #[cfg(hand_camera)]
+    #[test]
+    fn the_camera_that_takes_over_is_not_reopened_by_the_next_list() {
+        let mut panel = Panel::default();
+        panel.camera_id = Some("usb".into());
+        panel.list_cameras(vec![device("built-in"), device("usb")]);
+        assert_eq!(panel.camera_to_open().as_deref(), Some("usb"));
+        assert!(panel.switch_after_unplug());
+        assert_eq!(panel.camera_to_open(), None, "the stale list still names usb");
+        panel.list_cameras(vec![device("built-in")]);
+        assert_eq!(panel.camera_to_open(), None, "unchanged: nothing reopens");
+        // Plugged in again after frames arrived: back to the remembered one.
+        panel.track(vec![], 1., Instant::now(), false);
+        panel.list_cameras(vec![device("built-in"), device("usb")]);
+        assert_eq!(panel.camera_to_open().as_deref(), Some("usb"));
     }
 
     #[test]

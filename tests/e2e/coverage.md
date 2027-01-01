@@ -467,12 +467,12 @@ The acceptance steps are in [gestures.md](gestures.md#ge-04--free-workspace-navi
 The shared Rust gesture tests and GPUI hold tests passed. Both mobile release targets passed Rust checks.
 Physical microphone and touch acceptance remain pending.
 
-## Hand gestures on macOS, experimental (GE-18)
+## Hand gestures, experimental (GE-18)
 
 2027-01-01: **GE-18 has not been run.** No camera, hand or installed-app
 check was made. The app's download code installed, loaded and removed the
 model from its published address. The acceptance steps are in
-[gestures.md](gestures.md#ge-18--hand-gestures-on-macos-experimental).
+[gestures.md](gestures.md#ge-18--hand-gestures-experimental).
 
 Automated checks that passed on macOS arm64, debug profile:
 
@@ -482,7 +482,11 @@ Automated checks that passed on macOS arm64, debug profile:
   in ONNX Runtime. A blank frame gave no hands.
 - GPUI unit tests for the panel, dock, palette, menu and key bindings.
 
-A release build was not made.
+On a Windows 11 PC the app builds, the camera list names its camera without
+opening it, and the tracking tests load ONNX Runtime from beside the program.
+In the Ubuntu 22.04 build container the app builds, links ONNX Runtime, and
+passes 100 hand and camera tests. That computer has no camera.
+No camera was opened on any system. The camera choice was never seen on screen.
 
 ## Floating panes pause during a dock slide (UI-14, GPUI)
 

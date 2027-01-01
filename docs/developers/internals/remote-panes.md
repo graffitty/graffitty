@@ -208,6 +208,99 @@ working:
 
 Never copy a whole transcript. Never accept a path from another server.
 
+### Reading a remote agent's session
+
+An agent on one computer can read a Claude, Codex or Antigravity session that
+lives on another, over the Graffitty link. No SSH is needed.
+
+- **The owner does the parsing.** It knows each provider's session format and
+  answers from its own file. The reader needs no parser and no file.
+- **A request names panes, never a path or a command.** The owner serves only
+  the session of a pane it runs and lends to that home server.
+- **Several panes in one request.** The caller lists each pane. There is no
+  folder, wildcard or "all sessions" form.
+- **A fixed set of read operations.** Nothing else on the owner is reachable.
+
+| Operation | Returns |
+| --- | --- |
+| Reference | Provider, session ID, title, current length and turn count. Exists today without title and turn count. |
+| Chunk | Up to 512 KiB of the raw file from a byte offset. Exists today. |
+| Tail | The last `n` turns. |
+| Since | Turns added after a cursor, and the next cursor. |
+| Turns | The list of turns: index, role, time, byte range and a one-line summary. |
+| Turn range | Turns `from` to `to`. |
+| Around | One turn plus `before` and `after` turns next to it. |
+| Search | Turns whose text matches a phrase or regular expression, each with an excerpt and `context` turns around it. |
+| Tool calls | Tool name, arguments and result size of each call, for all turns or a range. |
+| Tool result | The output of one tool call, paged. |
+| Files | Paths the session read or changed, with the turns that touched each. |
+
+Options that every turn operation accepts:
+
+- **Role:** user, assistant or tool.
+- **Kind:** text, reasoning, tool call or tool result.
+- **Form:** `digest` (default) gives the text of each turn and one line per
+  tool call: its name and its file or description. `full` gives everything.
+- **Limit per item:** cut each text to `max_chars`, and say that it was cut.
+- **Time and range:** from and to, as times or turn indexes.
+- **Order:** oldest first or newest first.
+
+Search also accepts:
+
+- **Several patterns**, all of which must match, so a second pass is not needed.
+- **Excerpt width** around the match.
+- **Count only**, per pattern.
+
+<details>
+<summary>What these operations replace</summary>
+
+Taken from 456 distinct shell commands in which agents read a Claude, Codex or
+Antigravity session. They used `graph.read` or opened the file.
+
+| Seen today | Share | Covered by |
+| --- | --- | --- |
+| Read the size, then the last few tens of KiB, repeated to watch an agent | 92, and 215 repeats | Tail, Since |
+| Keep assistant text and one line per tool call | 122 | `digest` form |
+| Cut every item to a few hundred characters | 218 | Limit per item |
+| Search, then narrow with a second search | 56 | Search with several patterns |
+| Newest match first | 91 | Order |
+| Read by step or line index | 46 | Turn range, Around |
+| Count matches | 34 | Search, count only |
+| User prompts only | 26 | Role |
+| Read a session on another computer over SSH | 28 | This section |
+| List sessions and their titles | 11 | Reference |
+
+Reading many sessions at once (70) is covered by listing the panes. Reading a
+whole folder of sessions is left out on purpose.
+
+</details>
+
+Several panes at once:
+
+- **Which operations:** Reference, Tail, Since, Search, Tool calls and Files.
+  The others read one pane.
+- **Read is checked per pane.** A pane without Read, or on an owner that is
+  offline, returns its own error. The other panes still answer.
+- **The home server splits the request by owner** and sends each owner only its
+  own panes.
+- **Answers are grouped by pane,** each with its owner reference. The size cap
+  applies to the whole answer, shared evenly.
+- **At most 16 panes** in one request.
+
+A reader narrows down in steps: Tail or Search to find the place, Around to
+read what led to it, Tool result for one output. Chunk stays for anything the
+parsed forms do not cover.
+
+- **One parsed form for all providers.** The parsed operations return the same
+  shape for Claude, Codex and Antigravity, as `agent.event` does for hooks.
+- **Every answer is bounded.** Each operation has a size cap and pages with an
+  offset or index.
+- **Read still gates it.** The home server checks the Read wire first and
+  pulses it, as for a chunk.
+
+Everything except Reference and Chunk is new work. They also serve local reads, so build them
+first as local `graph.read` operations, then forward them.
+
 <details>
 <summary>Local path uses to replace first</summary>
 
@@ -278,7 +371,8 @@ release with remote panes, they also accept the earlier form:
 5. Drag from the Sessions panel, `gft pane run --server <alias>`, splitting a
    remote terminal in its folder, and the status strip.
 6. Chromium relay, and Chromium opened from a remote terminal.
-7. Graph bridge: events, notices and delivery across the link.
+7. Graph bridge: events, notices and delivery across the link, and the parsed
+   session reads.
 8. Checkpoints, and an SSH tunnel owned by the home server.
 
 Step 3 is done when one remote terminal survives a viewer disconnect and shows

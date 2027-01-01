@@ -1,18 +1,32 @@
 //! Hand Gestures' camera: webcam frames in, tracked hands out.
 //!
 //! [`Camera::start`] spawns a worker that loads the downloaded hand model,
-//! checks it against its installed model.json, and opens the camera
-//! (`hand_camera_macos.mm`). Frames arrive mirrored on the
-//! camera's queue; the worker tracks the newest one and drops the rest.
+//! checks it against its installed model.json, and opens the camera the
+//! user chose, or the automatic choice. Frames arrive on the platform's
+//! capture thread; the worker tracks the newest one and drops the rest.
 //! Every tracked frame waits in a short queue with its capture time, and
 //! [`Camera::poll`] hands them all to the UI thread in order, so the gesture
-//! recogniser sees every one. Dropping the
-//! camera stops capture. macOS only: elsewhere `start` fails.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+//! recogniser sees every one. Dropping the camera stops capture.
+//!
+//! Each desktop system has one `platform` module with the same three
+//! functions and a `Handle`:
+//!
+//! - `devices() -> Vec<Device>`: the cameras, the automatic choice first.
+//!   It may block, so it never runs on the UI thread, and it never asks
+//!   for camera access.
+//! - `open(&Arc<Shared>, Option<&str>) -> Option<Handle>`: starts capture
+//!   from that device id; `None`, or an id that is gone, means the automatic
+//!   choice. Frames go to [`Shared::store_frame`]; a failure goes to
+//!   [`Shared::fail`] (or [`Shared::native_state`]), at once or later.
+//! - `close(Handle)`: returns once no callback can run.
+//!
+//! Phones and tablets have no such module (`cfg(hand_camera)`, set in
+//! build.rs): there `start` fails.
+#![cfg_attr(not(hand_camera), allow(dead_code))]
 
 use graffitty_hand_tracking::Hand;
 use graffitty_hand_tracking::model::Store;
-#[cfg(target_os = "macos")]
+#[cfg(hand_camera)]
 use graffitty_hand_tracking::{Frame, HandTracker};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::VecDeque;
@@ -20,12 +34,46 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use std::time::Instant;
 
+#[cfg(target_os = "macos")]
+#[path = "hand_camera_macos.rs"]
+mod platform;
+#[cfg(target_os = "windows")]
+#[path = "hand_camera_windows.rs"]
+mod platform;
+#[cfg(target_os = "linux")]
+#[path = "hand_camera_linux.rs"]
+mod platform;
+
+/// A camera the user can choose. `id` is stable across restarts; `name` is the system's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Device {
+    pub(crate) id: String,
+    pub(crate) name: String,
+}
+
+/// The connected cameras, the automatic choice first. It may block: never
+/// call it on the UI thread. It never asks for camera access.
+pub(crate) fn devices() -> Vec<Device> {
+    #[cfg(hand_camera)]
+    return platform::devices();
+    #[cfg(not(hand_camera))]
+    Vec::new()
+}
+
 /// The preview's widest frame, in pixels.
 const PREVIEW_WIDTH: usize = 384;
 
 /// Tracked frames kept for the UI: about half a second at 30 fps. A UI that
 /// falls further behind loses the oldest first.
 const TRACKED_QUEUE: usize = 16;
+
+/// Why a camera that was unplugged while in use ended (state code 6). The
+/// panel switches to another camera, or shows these words translated.
+pub(crate) const DISCONNECTED: &str = "The camera was disconnected.";
+
+/// Why a camera another app holds could not open (state code 7). Shown
+/// translated.
+pub(crate) const BUSY: &str = "Another app is using the camera.";
 
 /// One tracked frame: its hands, width / height, and when it was captured.
 #[derive(Clone, Debug)]
@@ -90,9 +138,12 @@ struct Shared {
     frame: Mutex<Captured>,
     ready: Condvar,
     report: Mutex<Report>,
-    /// The native camera handle, once the worker opened it. Lock order:
+    /// The platform's camera, once the worker opened it. Lock order:
     /// `camera`, then `frame`, then `report`.
-    camera: Mutex<Option<usize>>,
+    #[cfg(hand_camera)]
+    camera: Mutex<Option<platform::Handle>>,
+    #[cfg(not(hand_camera))]
+    camera: Mutex<Option<()>>,
     /// The newest frame as the panel shows it ([`Camera::preview`]). Its own
     /// lock, never held with another.
     preview: Mutex<Option<Arc<gpui::RenderImage>>>,
@@ -139,7 +190,9 @@ impl Shared {
         self.ready.notify_all();
     }
 
-    /// The native side's state codes (`hand_camera_macos.mm`).
+    /// The platforms' state codes, the same on every system: 1 waiting for
+    /// access, 2 denied, 3 no camera, 4 failed, 5 no usage description
+    /// (macOS), 6 unplugged, 7 in use by another app. All but 1 are final.
     fn native_state(&self, code: i32) {
         match code {
             1 => {
@@ -148,15 +201,15 @@ impl Shared {
                     report.state = State::WaitingPermission;
                 }
             }
-            2 => self.fail(
-                State::Denied,
-                "Camera access is off. Allow Graffitty in System Settings → Privacy & Security → Camera.".into(),
-            ),
+            // The panel shows each system's own way to allow it.
+            2 => self.fail(State::Denied, "Camera access is off for Graffitty.".into()),
             3 => self.fail(State::NoCamera, "No camera found.".into()),
             5 => self.fail(
                 State::Failed,
                 "This build cannot ask for camera access: its Info.plist has no NSCameraUsageDescription.".into(),
             ),
+            6 => self.fail(State::Failed, DISCONNECTED.into()),
+            7 => self.fail(State::Failed, BUSY.into()),
             _ => self.fail(State::Failed, "The camera could not start.".into()),
         }
     }
@@ -254,90 +307,42 @@ fn mirror_bgra(source: &[u8], width: usize, height: usize, stride: usize, rgb: &
     true
 }
 
-#[cfg(target_os = "macos")]
-mod native {
-    use std::ffi::c_void;
-
-    unsafe extern "C" {
-        pub(super) fn graffitty_gpui_hand_camera_open(context: *const c_void) -> *mut c_void;
-        pub(super) fn graffitty_gpui_hand_camera_close(handle: *mut c_void);
-    }
-
-    /// Called on the camera queue with each BGRA frame.
-    #[unsafe(no_mangle)]
-    extern "C" fn graffitty_gpui_hand_camera_frame(
-        context: *const c_void,
-        bgra: *const u8,
-        width: i32,
-        height: i32,
-        stride: i32,
-    ) {
-        if context.is_null() || bgra.is_null() || width <= 0 || height <= 0 || stride <= 0 {
-            return;
-        }
-        // SAFETY: the context is one `Arc<Shared>` reference that outlives the
-        // camera (`close_camera` releases it after the last callback), and the
-        // locked pixel buffer holds `height` rows of `stride` bytes during this call.
-        let shared = unsafe { &*context.cast::<super::Shared>() };
-        let (width, height, stride) = (width as usize, height as usize, stride as usize);
-        let source = unsafe { std::slice::from_raw_parts(bgra, stride * height) };
-        shared.store_frame(source, width, height, stride);
-    }
-
-    /// Called with a permission or session state code.
-    #[unsafe(no_mangle)]
-    extern "C" fn graffitty_gpui_hand_camera_state(context: *const c_void, state: i32) {
-        if context.is_null() {
-            return;
-        }
-        // SAFETY: as in `graffitty_gpui_hand_camera_frame`.
-        let shared = unsafe { &*context.cast::<super::Shared>() };
-        shared.native_state(state);
-    }
-}
-
-/// Opens the native camera unless the camera was already dropped. The native
-/// side borrows one `Arc` reference until [`close_camera`].
-#[cfg(target_os = "macos")]
-fn open_camera(shared: &Arc<Shared>) -> bool {
+/// Opens the camera unless it was already dropped. False after a failure,
+/// which is then reported.
+#[cfg(hand_camera)]
+fn open_camera(shared: &Arc<Shared>, device: Option<&str>) -> bool {
     let mut camera = lock(&shared.camera);
     if shared.done() {
         return false;
     }
-    let context = Arc::into_raw(shared.clone());
-    // SAFETY: `context` stays valid until `close_camera` releases it.
-    let handle = unsafe { native::graffitty_gpui_hand_camera_open(context.cast()) };
-    if handle.is_null() {
-        // SAFETY: the native side kept nothing, so this reference is still ours.
-        unsafe { drop(Arc::from_raw(context)) };
-        drop(camera);
-        shared.fail(State::Failed, "The camera could not start.".into());
-        return false;
+    match platform::open(shared, device) {
+        Some(handle) => {
+            *camera = Some(handle);
+            true
+        }
+        None => {
+            drop(camera);
+            // Keeps the platform's own reason when it gave one.
+            shared.fail(State::Failed, "The camera could not start.".into());
+            false
+        }
     }
-    *camera = Some(handle as usize);
-    true
 }
 
-/// Stops the native camera. Returns once no callback can run any more.
+/// Stops the camera. Returns once no callback can run any more.
 fn close_camera(shared: &Arc<Shared>) {
     let Some(handle) = lock(&shared.camera).take() else { return };
-    #[cfg(target_os = "macos")]
-    // SAFETY: `handle` came from `graffitty_gpui_hand_camera_open` and is closed
-    // once (taken from the slot). After close returns no callback reads the
-    // context, so the reference `open_camera` lent it can be released.
-    unsafe {
-        native::graffitty_gpui_hand_camera_close(handle as *mut std::ffi::c_void);
-        drop(Arc::from_raw(Arc::as_ptr(shared)));
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = handle;
+    #[cfg(hand_camera)]
+    platform::close(handle);
+    #[cfg(not(hand_camera))]
+    let () = handle;
 }
 
 /// Loads the models, opens the camera and tracks the newest frame until the
 /// camera is dropped or fails. A frame that fails to track is skipped
 /// ([`Shared::tracked`]); only the models, permission and camera end it.
-#[cfg(target_os = "macos")]
-fn work(shared: Arc<Shared>, store: Store) {
+#[cfg(hand_camera)]
+fn work(shared: Arc<Shared>, store: Store, device: Option<String>) {
     let model = match store.load() {
         Ok(model) => model,
         Err(e) => return shared.fail(State::Failed, format!("Hand model: {e}")),
@@ -347,7 +352,7 @@ fn work(shared: Arc<Shared>, store: Store) {
         Err(e) => return shared.fail(State::Failed, format!("Hand model: {e}")),
     };
     drop(model);
-    if !open_camera(&shared) {
+    if !open_camera(&shared, device.as_deref()) {
         return;
     }
     let mut current = Captured::default();
@@ -377,22 +382,23 @@ pub(crate) struct Camera {
 
 impl Camera {
     /// Starts loading the installed model from `store` and opening the
-    /// camera, and returns at once. The first start asks macOS for camera
-    /// access ([`State::WaitingPermission`]).
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    pub(crate) fn start(store: Store) -> Result<Self, String> {
-        #[cfg(target_os = "macos")]
+    /// camera with id `device`, and returns at once. `None`, or an id that
+    /// is gone, opens the automatic choice. The first start may ask the
+    /// system for camera access ([`State::WaitingPermission`]).
+    #[cfg_attr(not(hand_camera), allow(unused_variables))]
+    pub(crate) fn start(store: Store, device: Option<String>) -> Result<Self, String> {
+        #[cfg(hand_camera)]
         {
             let shared = Arc::new(Shared::new());
             let worker = shared.clone();
             std::thread::Builder::new()
                 .name("hand-camera".into())
-                .spawn(move || work(worker, store))
+                .spawn(move || work(worker, store, device))
                 .map_err(|e| format!("Hand camera thread: {e}"))?;
             Ok(Self { shared })
         }
-        #[cfg(not(target_os = "macos"))]
-        Err("Hand gestures need the macOS camera.".into())
+        #[cfg(not(hand_camera))]
+        Err("Hand gestures need a desktop camera.".into())
     }
 
     /// Every frame tracked since the last poll, oldest first; empty while
@@ -516,7 +522,7 @@ mod tests {
 
     #[test]
     fn a_final_state_is_reported_on_every_poll_and_ends_the_worker() {
-        for (code, state) in [(2, State::Denied), (3, State::NoCamera), (4, State::Failed), (5, State::Failed)] {
+        for (code, state) in [(2, State::Denied), (3, State::NoCamera), (4, State::Failed), (5, State::Failed), (6, State::Failed), (7, State::Failed)] {
             let mut camera = camera();
             camera.shared.tracked(Ok(vec![hand(Side::Left)]), 1., Instant::now());
             camera.shared.native_state(code);
@@ -581,11 +587,24 @@ mod tests {
         assert_eq!(Arc::strong_count(&shared), 1);
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(hand_camera))]
     #[test]
-    fn other_platforms_report_that_the_camera_needs_macos() {
+    fn phones_report_that_the_camera_needs_a_desktop() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(Camera::start(Store::new(dir.path().join("models"))).is_err());
+        let store = graffitty_hand_tracking::model::Store::new(dir.path().join("models"));
+        assert!(Camera::start(store, None).is_err());
+        assert!(super::devices().is_empty());
+    }
+
+    #[test]
+    fn an_unplugged_camera_ends_with_the_shared_reason() {
+        let mut camera = camera();
+        camera.shared.native_state(6);
+        assert_eq!(camera.state(), State::Failed);
+        assert_eq!(camera.poll().unwrap_err(), super::DISCONNECTED);
+        let mut camera = self::camera();
+        camera.shared.native_state(7);
+        assert_eq!(camera.poll().unwrap_err(), super::BUSY);
     }
 
     /// As the gestures read it: a mirror, so the left of the frame is the

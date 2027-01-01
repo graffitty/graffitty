@@ -18,6 +18,24 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parents[2]
 
+ONNXRUNTIME_VERSION = "1.31.1"
+# Official Microsoft Linux releases (RHEL 8 / manylinux_2_28): require only
+# GLIBC_2.28, GLIBCXX_3.4.22, CXXABI_1.3.11, fitting Ubuntu 22.04's abi.py
+# ceilings. Pyke's ort-sys 2.0.0-rc.15 static archives need GLIBC_2.38
+# (both arches) and CXXABI_1.3.15 (arm64).
+ONNXRUNTIME_RELEASES = {
+    "x86_64": (
+        f"https://github.com/microsoft/onnxruntime/releases/download/v{ONNXRUNTIME_VERSION}/onnxruntime-linux-x64-{ONNXRUNTIME_VERSION}.tgz",
+        "c849e36a1ef3e22d4ff217b9d1ce4a3cf5b9467b975610913ae959ad5b16bdc9",
+        f"onnxruntime-linux-x64-{ONNXRUNTIME_VERSION}",
+    ),
+    "arm64": (
+        f"https://github.com/microsoft/onnxruntime/releases/download/v{ONNXRUNTIME_VERSION}/onnxruntime-linux-aarch64-{ONNXRUNTIME_VERSION}.tgz",
+        "5317505e2da99be65f8e2775ba3c2afd6d2961fd78aba1bd8f56159f48820c78",
+        f"onnxruntime-linux-aarch64-{ONNXRUNTIME_VERSION}",
+    ),
+}
+
 
 def run(*args, cwd=ROOT, **kwargs):
     print("+ " + " ".join(map(str, args)), flush=True)
@@ -85,6 +103,44 @@ def sources_for(cache, build, name, version):
         if stale.name != f"{name}-{version}":
             shutil.rmtree(stale)
     return cache / f"{name}-{version}"
+
+
+def prepare_onnxruntime(arch, build, cache):
+    """Fetch and SHA-256-verify Microsoft's manylinux_2_28 ONNX Runtime so the
+    release stays within Ubuntu 22.04's glibc 2.35 / libstdc++ 3.4.30 ceilings."""
+    url, digest, folder = ONNXRUNTIME_RELEASES[arch]
+    archive = (cache or build) / f"{folder}.tgz"
+    data = archive.read_bytes() if archive.exists() else b""
+    if hashlib.sha256(data).hexdigest() != digest:
+        with urllib.request.urlopen(url, timeout=120) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise SystemExit("ONNX Runtime checksum mismatch")
+        archive.write_bytes(data)
+    # Distinct prefix from the `.tgz` archive name so `sources_for`'s glob
+    # never matches the downloaded tarball in a shared cache directory.
+    extracted = sources_for(cache, build, "onnxruntime-sdk", f"{arch}-{ONNXRUNTIME_VERSION}")
+    runtime = extracted / folder
+    if not (runtime / "lib/libonnxruntime.so.1").exists():
+        if extracted.exists():
+            shutil.rmtree(extracted)
+        extracted.mkdir(parents=True)
+        with tarfile.open(archive, "r:gz") as tar:
+            tar.extractall(extracted, filter="data")
+    return runtime
+
+
+def gpui_env(ort_root, env=None):
+    """Environment for linking graffitty-gpui against the staged ONNX Runtime
+    shared library; shared_libraries.py rewrites the rpath to $ORIGIN/lib."""
+    merged = dict(os.environ if env is None else env)
+    lib_dir = str(Path(ort_root) / "lib")
+    merged["ORT_LIB_PATH"] = lib_dir
+    merged["ORT_PREFER_DYNAMIC_LINK"] = "1"
+    rpath = f"-C link-arg=-Wl,-rpath,{lib_dir}"
+    existing = merged.get("RUSTFLAGS", "").strip()
+    merged["RUSTFLAGS"] = f"{existing} {rpath}".strip()
+    return merged
 
 
 def build_chromium_host(arch, build, cache, jobs):
@@ -177,7 +233,8 @@ def main():
     run("uv", "run", "--no-project", "--with", "websocket-client>=1.8,<2", "python",
         "-m", "unittest", "discover", "-s", "tests/server", "-p", "test_terminal_scene.py",
         env=dict(os.environ, GRAFFITTY_TEST_SERVER=str(cargo_target / f"{target}/release/gft")))
-    run(*gpui_build())
+    ort = prepare_onnxruntime(arch, build, cache)
+    run(*gpui_build(), env=gpui_env(ort))
     gpui = cargo_target / f"{target}/release/graffitty-gpui"
     # Pages render in the session server's Chromium.
     chromium = build_chromium_host(arch, build, cache, args.jobs)
@@ -190,7 +247,8 @@ def main():
     run("python3", "tools/build_filetree_runtime.py", "--neovim-prefix", prefix)
     server = cargo_target / f"{target}/release/gft"
     run("python3", "packaging/linux/prepare_bundle.py",
-        "--gpui", gpui, "--server", server, "--chromium-runtime", chromium)
+        "--gpui", gpui, "--server", server, "--chromium-runtime", chromium,
+        "--onnxruntime", ort)
     folder, archive = release(arch)
     output = ROOT / "dist" / folder
     if not (ROOT / "dist" / archive).is_file():

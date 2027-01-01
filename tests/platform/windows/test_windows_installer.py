@@ -6,10 +6,12 @@ import json
 from pathlib import Path
 import re
 import struct
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "packaging/windows"))
 spec = importlib.util.spec_from_file_location(
     "windows_installer", ROOT / "packaging/windows/build_installer.py"
 )
@@ -29,6 +31,14 @@ class WindowsInstallerTest(unittest.TestCase):
         (self.bundle / "chromium-host-path.txt").write_text(
             "chromium-windows/graffitty_chromium.exe\n"
         )
+
+    def test_inference_payload_is_required(self):
+        for name in ("onnxruntime.dll", "vcruntime140_1.dll", "licenses/onnxruntime-LICENSE.txt"):
+            path = self.bundle / name
+            path.unlink()
+            with self.assertRaisesRegex(ValueError, name):
+                installer.validate_bundle(self.bundle)
+            path.write_bytes(b"MZfixture")
 
     def test_release_checksum_preserves_other_assets_and_replaces_own_entry(self):
         setup = self.bundle / "Graffitty-1.2.3-windows-x64-setup.exe"

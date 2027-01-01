@@ -496,9 +496,12 @@ Use a tiled tab with two or more panes and one floating pane.
 3. Fling into a scroll boundary and jump to a prompt during the glide.
    Momentum must leave the prompt in place until a fresh gesture.
 
-## GE-18 — Hand gestures on macOS (experimental)
+## GE-18 — Hand gestures (experimental)
 
-Needs a Mac with a camera and a person in front of it. A build, a unit test
+Run it on macOS, Windows and Linux. On Windows and Linux, open the panel from
+**View → Hand Gestures (Experimental)**: F4 is the key on a Mac only.
+
+Needs a computer with a camera and a person in front of it. A build, a unit test
 or a replayed recording is not a pass. Steps for users:
 [hand-gestures.md](../../docs/everyday-use/hand-gestures.md).
 
@@ -506,7 +509,7 @@ or a replayed recording is not a pass. Steps for users:
 
 1. Start with no `models/hand-gestures` folder in the app data directory.
    Press F4. The panel reads **The hand model is not installed.** with the
-   download size. The camera light stays off and macOS shows no camera prompt.
+   download size. The camera light stays off and the system shows no camera prompt.
 2. Click **Download hand model**. Progress advances, then the camera starts.
    Click **Cancel** during a second attempt. No partial folder remains.
 3. Go offline and download. The panel reports the failure with a reason and
@@ -533,6 +536,20 @@ or a replayed recording is not a pass. Steps for users:
    a sidebar. The controls move below the preview and stay reachable.
 6. Switch the app language. Panel, menu and palette text is translated.
    The marks over the hand stay in English.
+
+### Choosing a camera
+
+1. With one camera, the panel shows no camera list.
+2. Plug in a second camera. Within about two seconds the list shows
+   **Automatic** and both cameras by name. Automatic uses the built-in one.
+3. Choose the external camera. The preview changes to it. Close and reopen
+   the panel, then restart the app. It is still chosen.
+4. Unplug it while tracking. The built-in camera takes over. Plug it in
+   again. The preview returns to it.
+5. Unplug the only camera. The panel says **The camera was disconnected.**
+6. Turn camera access off in the system. The panel says where to allow it.
+7. Hold the camera open in another app. On Windows and Linux the panel says
+   **Another app is using the camera.**
 
 ### Gestures
 

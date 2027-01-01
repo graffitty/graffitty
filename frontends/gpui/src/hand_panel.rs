@@ -149,9 +149,31 @@ pub(crate) fn status_line(line: Line) -> Vec<Part> {
     parts
 }
 
+/// How to allow the camera, in each system's own words.
+#[cfg(hand_camera)]
+const DENIED: &str = if cfg!(target_os = "macos") {
+    "Allow camera access in System Settings › Privacy & Security › Camera."
+} else if cfg!(target_os = "windows") {
+    "Allow camera access in Settings › Privacy & security › Camera."
+} else {
+    "Camera access is off. Add your user to the video group, then sign in again."
+};
+
+/// Why the camera ended, for the status line: an unplugged or busy camera
+/// says so, anything else shows its final state.
+#[cfg(hand_camera)]
+pub(crate) fn failure_text(state: crate::hand_camera::State, error: &str) -> &'static str {
+    use crate::hand_camera::{BUSY, DISCONNECTED};
+    match error {
+        DISCONNECTED => DISCONNECTED,
+        BUSY => BUSY,
+        _ => camera_text(Some(state), false).unwrap_or("Hand gestures could not start."),
+    }
+}
+
 /// The camera's state while it is not tracking; `None` once it runs.
 /// No camera yet means it is paused in the background or about to start.
-#[cfg(target_os = "macos")]
+#[cfg(hand_camera)]
 pub(crate) fn camera_text(state: Option<crate::hand_camera::State>, paused: bool) -> Option<&'static str> {
     use crate::hand_camera::State;
     Some(match state {
@@ -159,7 +181,7 @@ pub(crate) fn camera_text(state: Option<crate::hand_camera::State>, paused: bool
         None | Some(State::Loading) => "Loading the hand model…",
         Some(State::WaitingPermission) => "Waiting for camera access…",
         Some(State::Running) => return None,
-        Some(State::Denied) => "Allow camera access in System Settings › Privacy & Security › Camera.",
+        Some(State::Denied) => DENIED,
         Some(State::NoCamera) => "No camera found.",
         Some(State::Failed) => "Hand gestures could not start.",
     })
@@ -381,11 +403,11 @@ impl Desktop {
         if !h.open {
             return None;
         }
-        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        #[cfg_attr(not(hand_camera), allow(unused_mut))]
         let mut image = None;
-        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        #[cfg_attr(not(hand_camera), allow(unused_mut))]
         let mut line = Line { status: &h.status, camera: h.camera, mode: h.gestures.mode(), acting: h.actions, ..Line::default() };
-        #[cfg(target_os = "macos")]
+        #[cfg(hand_camera)]
         {
             let state = h.capture.as_ref().map(|c| c.state());
             let paused = h.background_pause && cx.active_window().is_none();
@@ -516,7 +538,10 @@ impl Desktop {
             .gap(px(6.)).p(px(6.)).overflow_y_scroll().min_h_0()
             .when_else(wide, |d| d.w(px(CONTROLS)).flex_none(), |d| d.w_full().max_h(gpui::relative(0.5)))
             .child(experimental)
-            .children(self.hand_monitor_picker(window, cx)).child(options.flex_none()).child(save.flex_none()).children(remove);
+            .children(self.hand_monitor_picker(window, cx)).child(options.flex_none())
+.child(save.flex_none()).children(remove);
+        #[cfg(hand_camera)]
+        let controls = controls.children(self.hand_camera_picker(cx));
         let view = match card {
             Some(card) => self.hand_model_card(card, cx).into_any_element(),
             None => canvas(|_, _, _| (), move |bounds, _, window, cx| preview.paint(bounds, window, cx)).absolute().inset_0().into_any_element(),
@@ -578,6 +603,36 @@ impl Desktop {
                     cx.notify();
                 })),
         )
+    }
+
+    /// Automatic and each connected camera, while there are two or more.
+    /// The remembered camera is selected while it is connected, else
+    /// Automatic. Names are the system's own.
+    #[cfg(hand_camera)]
+    fn hand_camera_picker(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let h = &self.hands;
+        if h.cameras.len() < 2 {
+            return None;
+        }
+        let chosen = hands::camera_choice(&h.cameras, h.camera_id.as_deref());
+        let mut column = div().id("hand-camera-picker").flex().flex_col().flex_none().max_w_full().gap(px(2.))
+            .role(Role::RadioGroup).aria_label(self.label("Camera"));
+        let automatic = (None, self.label("Automatic"), self.label("Uses the built-in camera first, then an external one."));
+        let cameras = h.cameras.iter().map(|camera| (Some(camera.id.clone()), camera.name.clone(), camera.name.clone()));
+        for (i, (id, name, hint)) in std::iter::once(automatic).chain(cameras).enumerate() {
+            let on = chosen == id;
+            let button = chrome_button(("hand-camera-choice", i), name, hint)
+                .role(Role::RadioButton)
+                .aria_toggled(if on { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
+                .max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis()
+                .when(on, |b| b.bg(rgba(0x7aa2f759)))
+                .on_click(cx.listener(move |ui: &mut Desktop, _: &ClickEvent, _, cx| {
+                    ui.hands.choose_camera(id.clone());
+                    ui.hand_changed(cx);
+                }));
+            column = column.child(button);
+        }
+        Some(column)
     }
 
     /// Monitor 1, 2, … while windows form a monitor group: the focused
@@ -704,7 +759,7 @@ mod tests {
         assert!(is_save_notice(SAVED) && is_save_notice(NOT_SAVED) && !is_save_notice("No camera found."));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(hand_camera)]
     #[test]
     fn the_camera_state_is_shown_until_it_tracks() {
         use crate::hand_camera::State;
@@ -718,6 +773,17 @@ mod tests {
             let source = camera_text(Some(state), false).unwrap();
             assert_ne!(graffitty_client_core::localization::text("ko", source), source, "{state:?}");
         }
+    }
+
+    #[cfg(hand_camera)]
+    #[test]
+    fn an_unplugged_or_busy_camera_says_so() {
+        use crate::hand_camera::{BUSY, DISCONNECTED, State};
+        assert_eq!(failure_text(State::Failed, DISCONNECTED), DISCONNECTED);
+        assert_eq!(failure_text(State::Failed, BUSY), BUSY);
+        assert_eq!(failure_text(State::Failed, "driver error 7"), "Hand gestures could not start.");
+        assert_eq!(failure_text(State::NoCamera, "No camera found."), "No camera found.");
+        assert_eq!(failure_text(State::Denied, "off"), DENIED);
     }
 
     #[test]
@@ -785,6 +851,9 @@ mod tests {
             "Not acting on gestures", "Monitor %d", "Multi-Monitor", "Paused while Graffitty is in the background.",
             "Loading the hand model…", "Waiting for camera access…", "No camera found.", "Hand gestures could not start.",
             "Allow camera access in System Settings › Privacy & Security › Camera.",
+            "Allow camera access in Settings › Privacy & security › Camera.", "Camera access is off. Add your user to the video group, then sign in again.",
+            "The camera was disconnected.", "Another app is using the camera.",
+            "Automatic", "Uses the built-in camera first, then an external one.",
             "The hand model is not installed.", "Download size: %s", "Download hand model", "Checking the download…",
             "Downloading %s", "Verifying download…", "Removing the hand model…", "The hand model could not be downloaded.",
             "Remove hand model", "Retry", "Cancel",

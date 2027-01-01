@@ -152,7 +152,7 @@ pub(super) fn install(choice: &str, cx: &App) {
                 sessions_panel_item(),
                 MenuItem::checked_action(label("Pane Status Panel"), commands::ShellCommand(Action::PaneStatus),
                     cx.try_global::<commands::ViewMenuState>().is_some_and(|state| state.pane_status_open)),
-                #[cfg(target_os = "macos")]
+                #[cfg(hand_camera)]
                 MenuItem::action(label("Hand Gestures (Experimental)"), commands::ShellCommand(Action::HandGestures)),
                 MenuItem::checked_action(label("Resource Monitor Panel"), commands::ShellCommand(Action::ResourceMonitor),
                     cx.try_global::<commands::ViewMenuState>().is_some_and(|state| state.resource_monitor_open)),

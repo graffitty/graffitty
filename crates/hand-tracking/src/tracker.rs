@@ -31,7 +31,17 @@ pub struct HandTracker {
 pub fn environment() -> Result<Environment, String> {
     static ENV: std::sync::OnceLock<Result<Environment, String>> = std::sync::OnceLock::new();
     ENV.get_or_init(|| {
-        ort::init()
+        #[cfg(windows)]
+        let builder = {
+            // Load only the CPU runtime staged beside the executable.
+            let dll = std::env::current_exe()
+                .map_err(|e| format!("ONNX Runtime executable path: {e}"))?
+                .with_file_name("onnxruntime.dll");
+            ort::init_from(dll).map_err(|e| format!("ONNX Runtime: {e}"))?
+        };
+        #[cfg(not(windows))]
+        let builder = ort::init();
+        builder
             .with_name("graffitty-hands")
             .with_telemetry(false)
             .build()

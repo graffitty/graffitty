@@ -11,6 +11,8 @@ import sys
 import urllib.request
 import zipfile
 
+from stage_onnx import stage_onnx
+
 ROOT = Path(__file__).resolve().parents[2]
 
 # Windows' inbox ConPTY re-renders output and drops what it does not handle,
@@ -96,6 +98,7 @@ def main() -> None:
     )
     licenses = output / "licenses"
     licenses.mkdir()
+    stage_onnx(output)
     for path, name in (
         (ROOT / "LICENSE", "Graffitty-LICENSE.txt"),
         (ROOT / "NOTICE", "Graffitty-NOTICE.txt"),

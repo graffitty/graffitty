@@ -167,6 +167,37 @@ class PrepareBundleTests(unittest.TestCase):
             self.fixture.run()
         self.assertFalse((self.fixture.dist / "graffitty-linux-x86_64.tar.gz").exists())
 
+    def test_onnxruntime_notices_are_validated_and_staged(self):
+        ort = self.fixture.root / "ort"
+        ort.mkdir()
+        _, args = prepare_bundle.parse(["--gpui", str(self.fixture.gpui), "--onnxruntime", str(ort), *self.fixture.common()])
+        with patch.object(prepare_bundle, "ffmpeg_license", lambda arch: self.fixture.ffmpeg):
+            problems = prepare_bundle.missing_inputs(args, ARCH)
+        self.assertEqual(problems, [
+            "Missing ONNX Runtime notice file: LICENSE",
+            "Missing ONNX Runtime notice file: ThirdPartyNotices.txt",
+        ])
+        (ort / "LICENSE").write_text("MIT\n")
+        (ort / "ThirdPartyNotices.txt").write_text("notices\n")
+        with contextlib.ExitStack() as stack:
+            def fake_bundle(output, runtimes=()):
+                (output / "lib").mkdir()
+                (output / "DEPENDENCIES.txt").write_text("fake\n")
+            for name, value in (
+                ("bundle", fake_bundle),
+                ("audit", lambda output, arch: {"elf_count": 3, "glibc_required": "2.35"}),
+                ("needed", lambda binary: ["libc.so.6"]),
+                ("source_state", lambda: {"source_commit": "0" * 40, "source_dirty": False}),
+                ("ffmpeg_license", lambda arch: self.fixture.ffmpeg),
+            ):
+                stack.enter_context(patch.object(prepare_bundle, name, value))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            self.assertEqual(prepare_bundle.missing_inputs(args, ARCH), [])
+            prepare_bundle.prepare(args, ARCH, dist=self.fixture.dist)
+        output = self.fixture.dist / "linux-x86_64"
+        self.assertEqual((output / "licenses/ONNXRuntime-LICENSE.txt").read_text(), "MIT\n")
+        self.assertEqual((output / "licenses/ONNXRuntime-ThirdPartyNotices.txt").read_text(), "notices\n")
+
 
 if __name__ == "__main__":
     unittest.main()

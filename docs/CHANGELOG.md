@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.0.25] - 2026-12-31
 ### :sparkles: New Features
-- **macos**: move, zoom and arrange the workspace with your hands in front of the camera (experimental) ([#28](https://github.com/graffitty/graffitty/pull/28)). Press F4 and download the hand model once. See [Hand gestures](everyday-use/hand-gestures.md).
+- **desktop**: move, zoom and arrange the workspace with your hands in front of the camera, on macOS, Windows and Linux (experimental) ([#28](https://github.com/graffitty/graffitty/pull/28)). Open **View → Hand Gestures (Experimental)**, or press F4 on a Mac. With two or more cameras, choose one in the panel. See [Hand gestures](everyday-use/hand-gestures.md).
 - **cli**: `gft dev node-mock agy` runs a scripted Antigravity terminal, for demos and tests. The other mocks moved to the same command: `node-mock claude`, `codex`, `systemone` and `slack-send` replace `claude-mock`, `codex-mock`, `systemone-mock` and `slack-send-demo`.
 - **cli**: name the neighbor pane with its side, as in `--side right:t3`, on `gft pane run`, `pane place`, `chromium new` and `graph spawn`. `gft pane select` takes `--side` too ([#28](https://github.com/graffitty/graffitty/pull/28)).
 - **filetree**: Space, then `y`, copies to the system clipboard ([#28](https://github.com/graffitty/graffitty/pull/28)).
