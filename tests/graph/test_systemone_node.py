@@ -114,7 +114,7 @@ class SystemoneIntegration(unittest.TestCase):
         helper.chmod(0o700)
         env = {"PATH": str(self.folder), "OPENROUTER_API_KEY": "",
                "GRAFFITTY_SECRETS_CONFIG": str(self.folder), "SECRET_TEST_LOG": str(self.folder / "helper-calls")}
-        node = self.start([CLI, "dev", "systemone-mock", "--headless", "--scenario", str(scenario),
+        node = self.start([CLI, "dev", "node-mock", "systemone", "--headless", "--scenario", str(scenario),
             "--question", "Choose an agent", "--mode", "choice", "--endpoint", self.endpoint_url,
             "--credential", "must-not-be-read", "--outputs", json.dumps([
                 {"id": port, "description": port} for _, port, _ in prompts])],
@@ -141,7 +141,7 @@ class SystemoneIntegration(unittest.TestCase):
         scenario = self.folder / "bad-decision.json"
         scenario.write_text(json.dumps({"delay_ms": 0, "decisions": [
             {"answer": {"type": "choice", "choice": "missing"}}]}))
-        node = self.start([CLI, "dev", "systemone-mock", "--headless", "--once",
+        node = self.start([CLI, "dev", "node-mock", "systemone", "--headless", "--once",
             "--scenario", str(scenario), "--question", "Choose", "--mode", "choice"],
             {**self.env, "OPENROUTER_API_KEY": "", "GRAFFITTY_NODE_CONFIG": str(self.folder / "defaults.json")})
         wait(self.manifest)

@@ -151,7 +151,7 @@ impl Screen {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
                 match k.code {
-                    KeyCode::Char('t') if ctrl => self.expanded = !self.expanded,
+                    KeyCode::Char('t' | 'o') if ctrl => self.expanded = !self.expanded,
                     KeyCode::Char('c') if ctrl => return Ok(Action::Exit),
                     KeyCode::Char('d')
                         if ctrl && self.draft.lines().iter().all(String::is_empty) =>
@@ -305,7 +305,7 @@ fn claude_header(settings: &Scenario, width: u16) -> Vec<Line<'static>> {
     let provider = Provider::Claude;
     let directory = super::scenario::clean(&settings.directory);
     let model = super::scenario::clean(&settings.model);
-    let billing = super::scenario::clean(&settings.billing);
+    let billing = super::scenario::clean(settings.billing.as_deref().unwrap_or(provider.billing()));
     let column = usize::from(width).saturating_sub(MASCOT_COLUMN).max(1);
     // Claude Code's own budget, capped so each detail shortens onto one line
     // of the column actually left rather than wrapping a word or two.
@@ -504,9 +504,15 @@ fn render(
         editor.render(frame, draft, Rect::default());
         return;
     }
+    if provider == Provider::Agy {
+        return super::agy::render(
+            frame, playback, settings, elapsed, queued, draft, editor, scroll, palette, expanded,
+        );
+    }
     let claude = provider == Provider::Claude;
+    let tip = settings.tip.as_deref().unwrap_or(provider.tip());
     let input_height = composer_rows(draft, area.width - 2).min(area.height.saturating_sub(4));
-    let show_tip = !claude && playback.active.is_some() && !settings.tip.is_empty();
+    let show_tip = !claude && playback.active.is_some() && !tip.is_empty();
     let bottom_height = input_height
         + if claude { 3 } else { 4 }
         + u16::from(playback.active.is_some()) * 2
@@ -567,7 +573,7 @@ fn render(
                     Line::from(vec![
                         dim(provider, "  └ "),
                         Span::styled("Tip: ", faint().add_modifier(Modifier::BOLD)),
-                        dim(provider, super::scenario::clean(&settings.tip)),
+                        dim(provider, super::scenario::clean(tip)),
                     ]),
                     area.width,
                 )),

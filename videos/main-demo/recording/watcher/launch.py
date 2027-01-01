@@ -8,7 +8,7 @@ kind = sys.argv[1]
 cli = os.environ['GRAFFITTY_BIN']
 chapter = (root / 'launch-chapter').read_text()
 if kind == 'systemone':
-    args = ['dev', 'systemone-mock', '--scenario', str(root / 'decisions.json'),
+    args = ['dev', 'node-mock', 'systemone', '--scenario', str(root / 'decisions.json'),
             '--config', str(root / 'systemone-settings.json')]
 else:
     config = kind
@@ -22,5 +22,5 @@ else:
             config = ['A', 'B', 'reviewer'][n]
         else:
             config = 'C'
-    args = ['dev', kind + '-mock', '--config', str(root / (config + '.json'))]
+    args = ['dev', 'node-mock', kind, '--config', str(root / (config + '.json'))]
 os.execv(cli, [cli, *args])

@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [v0.0.25] - 2026-12-31
+### :sparkles: New Features
+- **cli**: `gft dev node-mock agy` runs a scripted Antigravity terminal, for demos and tests. The other mocks moved to the same command: `node-mock claude`, `codex`, `systemone` and `slack-send` replace `claude-mock`, `codex-mock`, `systemone-mock` and `slack-send-demo`.
+
 ### :bug: Bug Fixes
 - **panes**: a pane's status strip (title, CPU, memory and agent) shows at any zoom when there is room beside the pane ([#28](https://github.com/graffitty/graffitty/pull/28)). It used to hide above 80%.
 - **panes**: with adaptive zoom, closing a terminal zooms out smoothly when a rule ends typing effects in the next pane's app ([#28](https://github.com/graffitty/graffitty/pull/28)). The view used to jump.

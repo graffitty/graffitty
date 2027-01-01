@@ -9,7 +9,8 @@ pub struct Scenario {
     pub version: String,
     pub title: String,
     pub directory: String,
-    pub billing: String,
+    /// The account line of the header; each agent has its own default.
+    pub billing: Option<String>,
     pub think_ms: u64,
     pub char_ms: u64,
     pub real_tool_calling: bool,
@@ -19,7 +20,8 @@ pub struct Scenario {
     pub stream: super::streaming::Settings,
     pub completion: super::completion::Settings,
     pub response: String,
-    pub tip: String,
+    /// The tip below the working line; empty hides it.
+    pub tip: Option<String>,
     /// Accepted for older scenario files; the compact footer shows model/cwd only.
     pub status: StatusLine,
     pub turns: Vec<Turn>,
@@ -31,7 +33,7 @@ impl Default for Scenario {
             version: String::new(),
             title: String::new(),
             directory: String::new(),
-            billing: "API Usage Billing".into(),
+            billing: None,
             think_ms: 1800,
             char_ms: 12,
             real_tool_calling: false,
@@ -42,7 +44,7 @@ impl Default for Scenario {
             completion: super::completion::Settings::default(),
             response: "I've reviewed the request and completed the changes. Everything is ready."
                 .into(),
-            tip: "Use /title to choose what appears in your terminal’s title.".into(),
+            tip: None,
             status: StatusLine::default(),
             turns: Vec::new(),
         }

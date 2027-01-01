@@ -449,14 +449,26 @@ pub struct Dev {
 }
 #[derive(Subcommands)]
 pub enum DevCommand {
-    /// Run a scripted Codex terminal connected to the node queue.
-    CodexMock(AgentPlayback),
+    /// Run a scripted graph node, without model calls or other services.
+    NodeMock(NodeMock),
+}
+#[derive(Args)]
+pub struct NodeMock {
+    #[usage(subcommand)]
+    pub node: MockNode,
+}
+#[derive(Subcommands)]
+pub enum MockNode {
     /// Run a scripted Claude Code terminal connected to the node queue.
-    ClaudeMock(AgentPlayback),
+    Claude(AgentPlayback),
+    /// Run a scripted Codex terminal connected to the node queue.
+    Codex(AgentPlayback),
+    /// Run a scripted Antigravity (agy) terminal connected to the node queue.
+    Agy(AgentPlayback),
     /// Run the real SystemOne UI and graph routing with scripted decisions, without model calls.
-    SystemoneMock(SystemoneMock),
+    Systemone(SystemoneMock),
     /// Run the Slack Send node UI and delivery log without contacting Slack.
-    SlackSendDemo(Messaging),
+    SlackSend(Messaging),
 }
 #[derive(Args)]
 pub struct SystemoneMock {

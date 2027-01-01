@@ -425,10 +425,13 @@ fn main() -> ExitCode {
             },
         },
         WorkspaceCommand::Dev(args) => match args.command {
-            options::DevCommand::CodexMock(args) => integration::exit(dev_agent::run(dev_agent::Provider::Codex, args)),
-            options::DevCommand::ClaudeMock(args) => integration::exit(dev_agent::run(dev_agent::Provider::Claude, args)),
-            options::DevCommand::SystemoneMock(args) => integration::exit(systemone::run_mock(args)),
-            options::DevCommand::SlackSendDemo(args) => integration::exit(chat_integrations::run_slack_demo(args)),
+            options::DevCommand::NodeMock(args) => integration::exit(match args.node {
+                options::MockNode::Claude(args) => dev_agent::run(dev_agent::Provider::Claude, args),
+                options::MockNode::Codex(args) => dev_agent::run(dev_agent::Provider::Codex, args),
+                options::MockNode::Agy(args) => dev_agent::run(dev_agent::Provider::Agy, args),
+                options::MockNode::Systemone(args) => systemone::run_mock(args),
+                options::MockNode::SlackSend(args) => chat_integrations::run_slack_demo(args),
+            }),
         },
         WorkspaceCommand::Node(args) => match args.command {
             NodeCommand::ManualPrompt(args) => integration::exit(prompt_nodes::manual(args)),

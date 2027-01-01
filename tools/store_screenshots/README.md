@@ -93,8 +93,8 @@ uv run tools/store_screenshots/compose.py iphone
 <summary>How it stays apart from your own Graffitty</summary>
 
 - Three private servers with empty homes play the three computers.
-- Shells run in an offline Podman container. Agents are `gft dev claude-mock` and
-  `codex-mock`, which call no model.
+- Shells run in an offline Podman container. Agents are `gft dev node-mock claude`
+  and `gft dev node-mock codex`, which call no model.
 - Names, addresses and usage numbers are staged in the test app only.
 - The web page is `site/`, on port 8000 of this Mac. Do not show another company's
   page: store rules and trademarks.

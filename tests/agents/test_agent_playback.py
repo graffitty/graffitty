@@ -82,7 +82,7 @@ class AgentPlaybackTests(unittest.TestCase):
     def start(self, pane, provider, config):
         path = self.folder / f"scenario-{pane}.json"
         path.write_text(json.dumps(config))
-        self.peer.action("text", pane, text=shlex.join([str(self.owner.binary), "dev", provider + "-mock", "--config", str(path)]) + "\n")
+        self.peer.action("text", pane, text=shlex.join([str(self.owner.binary), "dev", "node-mock", provider, "--config", str(path)]) + "\n")
         wait(lambda: self.node(pane).get("transport") == "inbox")
 
     def connect(self, source, output, target):
@@ -91,12 +91,12 @@ class AgentPlaybackTests(unittest.TestCase):
     def text(self, pane):
         return self.rpc(pane, "terminal.get_text")["text"]
 
-    def test_prompt_editing_matches_manual_and_both_mock_providers(self):
+    def test_prompt_editing_matches_manual_and_every_mock_provider(self):
         sink = self.pane()
         self.rpc(sink, "agent.event", provider="adapter", event="SessionStart")
         self.rpc(sink, "agent.register", name="Prompts", inputs=[{"id": "in"}], outputs=[])
         count = 0
-        for provider in ("manual", "codex", "claude"):
+        for provider in ("manual", "codex", "claude", "agy"):
             with self.subTest(provider=provider):
                 pane = self.pane()
                 if provider == "manual":
@@ -105,7 +105,7 @@ class AgentPlaybackTests(unittest.TestCase):
                     wait(lambda: "[ Send ]" in self.text(pane))
                 else:
                     self.start(pane, provider, {"think_ms": 0, "char_ms": 0, "response": "{prompt}"})
-                    wait(lambda: ("OpenAI Codex" if provider == "codex" else "Claude Code") in self.text(pane))
+                    wait(lambda: {"codex": "OpenAI Codex", "claude": "Claude Code", "agy": "▄▀▀▄"}[provider] in self.text(pane))
                 self.connect(pane, "out" if provider == "manual" else "turn_completed", sink)
 
                 def send(text):
@@ -228,8 +228,8 @@ class AgentPlaybackTests(unittest.TestCase):
             self.peer.action("text", pane, text="\x03")
             wait(lambda: self.node(pane)["status"] == "offline")
 
-    def test_both_providers_record_session_references_in_received_completion(self):
-        for source_provider, receiver_provider in [("codex", "claude"), ("claude", "codex")]:
+    def test_every_provider_records_session_references_in_received_completion(self):
+        for source_provider, receiver_provider in [("codex", "claude"), ("claude", "agy"), ("agy", "codex")]:
             with self.subTest(receiver=receiver_provider):
                 source, receiver = self.pane(), self.pane()
                 self.start(source, source_provider, {"think_ms":0, "char_ms":0, "response":"Implementation complete."})
@@ -238,7 +238,8 @@ class AgentPlaybackTests(unittest.TestCase):
                 receiver_path = self.folder / "state/graffitty/recording-sessions" / (self.node(receiver)["session_id"] + ".jsonl")
                 self.peer.action("text", source, text="Implement the spec\r")
                 def received():
-                    for line in receiver_path.read_text().splitlines():
+                    # The last line may still be being written.
+                    for line in receiver_path.read_text().rpartition("\n")[0].splitlines():
                         record = json.loads(line)
                         message = record.get("message", record.get("payload", {}))
                         if message.get("role") == "user":
@@ -247,7 +248,7 @@ class AgentPlaybackTests(unittest.TestCase):
                                     return json.loads(part["text"].split("\nPayload (JSON): ", 1)[1])
                 event = wait(received)
                 reference = event["sessions"][0]
-                self.assertEqual(reference["provider"], source_provider)
+                self.assertEqual(reference["provider"], {"agy": "antigravity"}.get(source_provider, source_provider))
                 self.assertEqual(reference["id"], self.node(source)["session_id"])
                 self.assertEqual(event["text"], "Implementation complete.")
                 self.assertTrue(Path(reference["path"]).is_file())
@@ -280,8 +281,8 @@ class AgentPlaybackTests(unittest.TestCase):
 
     def test_headless_once_uses_cli_defaults_and_rejects_invalid_configuration(self):
         env = {k: v for k, v in self.owner.env.items() if not k.startswith(("GRAFFITTY_", "CODEX_"))}
-        for provider in ("codex", "claude"):
-            result = subprocess.run([self.owner.binary, "dev", provider + "-mock", "--headless", "--once",
+        for provider in ("codex", "claude", "agy"):
+            result = subprocess.run([self.owner.binary, "dev", "node-mock", provider, "--headless", "--once",
                 "--prompt", "hello 한글", "--response", "Received {prompt}, turn {turn}", "--think-ms", "0", "--char-ms", "0"],
                 env=env, text=True, capture_output=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -289,13 +290,13 @@ class AgentPlaybackTests(unittest.TestCase):
             self.assertNotIn("mock", result.stdout.lower())
         invalid = self.folder / "invalid.json"
         invalid.write_text('{"think_ms": -1}')
-        result = subprocess.run([self.owner.binary, "dev", "claude-mock", "--config", invalid],
+        result = subprocess.run([self.owner.binary, "dev", "node-mock", "claude", "--config", invalid],
             env=env, text=True, capture_output=True, timeout=5)
         self.assertNotEqual(result.returncode, 0)
 
     def test_real_tools_are_opt_in_and_report_actual_results_and_failure(self):
         env = {k: v for k, v in self.owner.env.items() if not k.startswith(("GRAFFITTY_", "CODEX_"))}
-        for provider in ("codex", "claude"):
+        for provider in ("codex", "claude", "agy"):
             with self.subTest(provider=provider):
                 marker = self.folder / f"executed-{provider}"
                 config = self.folder / f"real-{provider}.json"
@@ -306,7 +307,7 @@ class AgentPlaybackTests(unittest.TestCase):
                     "command": [sys.executable, "-c", code, str(marker), "{prompt}"], "ms": 0}],
                     "response": "Finished."}]}
                 config.write_text(json.dumps(scenario))
-                command = [self.owner.binary, "dev", provider + "-mock", "--config", config,
+                command = [self.owner.binary, "dev", "node-mock", provider, "--config", config,
                            "--headless", "--once", "--prompt", "literal; not shell code"]
                 dry = subprocess.run(command, env=env, text=True, capture_output=True, timeout=10)
                 self.assertEqual(dry.returncode, 0, dry.stderr)

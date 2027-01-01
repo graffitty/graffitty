@@ -31,7 +31,7 @@ visible touch circle. Never draw a mouse arrow on Android. Let pane physics plac
 retain their sizes; the new pane inherits Claude's size. Follow it with the camera.
 Drag Slack a little farther right, visibly, to leave space for its incoming wire.
 Immediately fit and focus the new pane, then type `gft node slack-send` with no added hold or redundant framing. In this isolated recording shell,
-that spelling aliases `gft dev slack-send-demo`; use the real Slack Send form,
+that spelling aliases `gft dev node-mock slack-send`; use the real Slack Send form,
 queue and log, without sending a network notification.
 
 ## Connect the named ports

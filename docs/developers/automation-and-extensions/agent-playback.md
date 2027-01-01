@@ -5,8 +5,9 @@ Use mocks for repeatable demonstrations without model calls.
 ## Start a mock
 
 ```sh
-gft dev codex-mock --response 'Implemented and tested.'
-gft dev claude-mock --config examples/agent-playback/claude.json
+gft dev node-mock codex --response 'Implemented and tested.'
+gft dev node-mock claude --config examples/agent-playback/claude.json
+gft dev node-mock agy --config examples/agent-playback/agy.json
 ```
 
 Type a question and press **Enter**. The first question supplies the title.
@@ -21,7 +22,7 @@ UI works outside Graffitty; graph connections require a Graffitty pane.
 | Shift+Enter / Alt+Enter | Newline |
 | Up / Down | Draft movement; history at its edges |
 | Escape | Interrupt |
-| Ctrl+T / Ctrl+C | Tool details / exit |
+| Ctrl+T or Ctrl+O / Ctrl+C | Tool details / exit |
 
 | Launch option | Result |
 | --- | --- |
@@ -90,7 +91,7 @@ Enable `--real-tool-calling` or JSON `real_tool_calling: true`:
 ```
 
 Each tool needs a literal `command` array. Use `exec_command` for Codex or
-`Bash` for Claude. Commands inherit directory/environment, without shell or
+`Bash` for Claude and agy. Commands inherit directory/environment, without shell or
 placeholder expansion. Output/exit status are real. Failure stops later steps;
 Escape stops the active command. Edits remain display-only.
 
@@ -102,11 +103,19 @@ Escape stops the active command. Edits remain display-only.
 | `stream.mode` | `words` default, or `characters` |
 | `stream.jitter_percent` | Variation, 0–100 |
 | `completion` | Pin `elapsed_ms`, `completed_at`, Claude `verb` |
-| `model`, `directory`, `tip` | Display labels |
+| `model`, `version`, `directory` | Display labels |
+| `billing` | Account line of Claude and agy |
+| `tip` | Codex and agy tip; empty hides it |
 | `char_ms: 0` | Immediate text |
 
 Timing uses elapsed wall time. An optional `animation_clock` file drives UI
 animation for recordings; real commands retain real timing.
+
+## Antigravity
+
+`node-mock agy` draws agy 1.6.5 as recorded from the real client. Name tools
+`Bash` and `Read` for its "Ran" and "Explored" rows. `think` text replaces the
+working label. The graph shows it as `antigravity`.
 
 ## Graph integration
 
@@ -118,7 +127,7 @@ and can be removed after recording.
 ## Scripted SystemOne decisions
 
 ```sh
-gft dev systemone-mock --scenario examples/agent-playback/systemone.json
+gft dev node-mock systemone --scenario examples/agent-playback/systemone.json
 ```
 
 `--config` supplies settings; `--scenario` supplies scripted decision rules.

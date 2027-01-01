@@ -1,5 +1,6 @@
 //! Scripted terminal agents. Provider identity and queue transport are independent.
 mod activity;
+mod agy;
 mod animation_clock;
 mod completion;
 mod execution;
@@ -23,30 +24,59 @@ use std::{
 pub enum Provider {
     Codex,
     Claude,
+    Agy,
 }
 impl Provider {
     fn id(self) -> &'static str {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Agy => "antigravity",
         }
     }
     fn name(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
             Self::Claude => "Claude Code",
+            Self::Agy => "Antigravity CLI",
         }
     }
     fn model(self) -> &'static str {
         match self {
             Self::Codex => "gpt-6.1 high",
             Self::Claude => "Opus 5.5 with max effort",
+            Self::Agy => "Gemini Neon (XHigh)",
         }
     }
     fn version(self) -> &'static str {
         match self {
             Self::Codex => "0.162.1",
             Self::Claude => "2.1.301",
+            Self::Agy => "1.6.5",
+        }
+    }
+    /// The account line of the header. Codex shows none.
+    fn billing(self) -> &'static str {
+        match self {
+            Self::Codex => "",
+            Self::Claude => "API Usage Billing",
+            Self::Agy => "Google AI Ultra",
+        }
+    }
+    /// The tip below the working line. Claude Code shows none.
+    fn tip(self) -> &'static str {
+        match self {
+            Self::Codex => "Use /title to choose what appears in your terminal’s title.",
+            Self::Claude => "",
+            Self::Agy => "Use /btw to ask a question without breaking context.",
+        }
+    }
+    /// What marks a question and an answer when no screen is drawn.
+    fn marks(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Codex => ("›", "•"),
+            Self::Claude => ("❯", "●"),
+            Self::Agy => (">", " "),
         }
     }
 }
@@ -459,11 +489,7 @@ fn begin(
     } else {
         println!(
             "{} {hook_prompt}",
-            if host.provider == Provider::Codex {
-                "›"
-            } else {
-                "❯"
-            }
+            host.provider.marks().0
         );
     }
     Ok(())
@@ -594,11 +620,7 @@ pub fn run(provider: Provider, args: AgentPlayback) -> Result<()> {
                     if !interactive {
                         println!(
                             "{} {text}",
-                            if provider == Provider::Codex {
-                                "•"
-                            } else {
-                                "●"
-                            }
+                            provider.marks().1
                         );
                     }
                 }
@@ -629,7 +651,14 @@ pub fn run(provider: Provider, args: AgentPlayback) -> Result<()> {
                     playback.active = None;
                     playback
                         .history
-                        .push(Entry::Note("Conversation interrupted".into()));
+                        .push(Entry::Note(
+                                if provider == Provider::Agy {
+                                    "Interrupted"
+                                } else {
+                                    "Conversation interrupted"
+                                }
+                                .into(),
+                            ));
                     host.event("Ready", json!({}))?;
                 }
                 ui::Action::Exit => break,
