@@ -565,8 +565,8 @@ impl Desktop {
         if idle {
             column = column
                 .child(div().child(label("The hand model is not installed.")))
-                // The model's own name and licence, as published.
-                .child(div().text_color(rgb(0x9aa5ce)).child("MediaPipe Hand Landmarker · Apache-2.0"));
+                // The model's own name, as published.
+                .child(div().text_color(rgb(0x9aa5ce)).child("MediaPipe Hand Landmarker"));
         }
         if let Some(error) = card.error {
             column = column

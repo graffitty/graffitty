@@ -17,7 +17,7 @@ Choose the menu item again, or press **F4** on a Mac, to close the panel and sto
 - **macOS, Windows and Linux.** Phones and tablets do not track hands.
 - **F4 is the key on a Mac only.** On Windows and Linux, F4 stays with terminal programs: use the menu, or bind `HandGestures` in the [keyboard reference](../customize/keyboard-reference.md).
 - **The camera is used only while the panel is open.** Closing the panel, or switching **Camera** off, stops it. Tracking runs on your computer; no camera images leave it.
-- **The model is a separate download.** Graffitty uses the MediaPipe Hand Landmarker model (Apache-2.0), a 15.5 MB download from `cdn.graffitty.com`. Graffitty checks each file's size and SHA-256 before using it.
+- **The model is a separate download.** Graffitty uses the MediaPipe Hand Landmarker model, a 15.5 MB download from `cdn.graffitty.com`. Graffitty checks each file's size and SHA-256 before using it.
 - **Remove hand model** in the panel deletes the download. It is kept in `~/.local/share/graffitty/models/hand-gestures/`.
 
 ## The hand model
