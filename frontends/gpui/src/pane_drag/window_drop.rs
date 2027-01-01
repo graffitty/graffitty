@@ -864,7 +864,7 @@ impl Desktop {
     /// A pane drag outside this window: previews live carried panes and tiling snap
     /// outlines on the window under the pointer, or its new tab in that window's strip.
     /// Returns whether another window takes the drag.
-    pub(super) fn cross_window_motion(&mut self, position: Point<Pixels>, outside: bool, win: &Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn cross_window_motion(&mut self, position: Point<Pixels>, outside: bool, win: &Window, cx: &mut Context<Self>) -> bool {
         if self.monitor.is_some() && self.geometry.as_ref().is_some_and(|d| d.detach) {
             set_hint(None, cx);
             return false;
@@ -942,7 +942,7 @@ impl Desktop {
     /// Releasing a pane over another window moves it (and its connected group)
     /// into that window's shown tab using the live-previewed layout plan, or
     /// into a new tab where its strip showed one. Returns whether it did.
-    pub(super) fn cross_window_drop(&mut self, position: Point<Pixels>, outside: bool, win: &Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn cross_window_drop(&mut self, position: Point<Pixels>, outside: bool, win: &Window, cx: &mut Context<Self>) -> bool {
         if self.monitor.is_some() && self.geometry.as_ref().is_some_and(|d| d.detach) {
             set_hint(None, cx);
             return false;

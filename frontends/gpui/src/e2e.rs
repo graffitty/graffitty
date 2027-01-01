@@ -511,7 +511,9 @@ fn state(ui: &mut Desktop, win: &Window, servers: Value) -> Value {
                 let at = area.origin + gpui::point(area.size.width * (x as f32 / 8.), area.size.height * (y as f32 / 8.));
                 wall.project(area, at).map(|p| json!([p.x.as_f32(), p.y.as_f32()]))
             };
-            json!({ "area": rect(area), "grid": (0..9).map(|y| (0..9).map(|x| point(x, y)).collect()).collect::<Vec<Vec<_>>>() })
+            let frame = crate::gpu_canvas::Frame { bounds: area, backing: win.scale_factor() };
+            let capture_scale = wall.zoom * wall.page_raster(frame).map_or(1., |(r, _)| r.scale);
+            json!({ "area": rect(area), "capture_scale": capture_scale, "grid": (0..9).map(|y| (0..9).map(|x| point(x, y)).collect()).collect::<Vec<Vec<_>>>() })
         });
     #[cfg(windows)]
     let imported: serde_json::Map<_, _> = ui.metadata.keys().filter_map(|id| Some((id.to_string(), json!(ui.gpu.imported(*id)?)))).collect();
@@ -573,6 +575,7 @@ fn state(ui: &mut Desktop, win: &Window, servers: Value) -> Value {
         "scale": win.scale_factor(),
         "size": [win.viewport_size().width.as_f32(), win.viewport_size().height.as_f32()],
     });
+    state["drawn_strips"] = json!(&*ui.mod_panels.borrow().drawn_strips.borrow());
     let scenery = &ui.world_settings.scenery;
     state["no_focus_skip"] = json!(ui.launch_options.no_focus_skip);
     state["tab_effect"] = json!(ui.tab_effect.name());

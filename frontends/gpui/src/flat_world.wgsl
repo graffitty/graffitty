@@ -23,7 +23,7 @@ struct Wall {
     // Amplitude, phase, wavelength, falloff.
     wave_params: vec4<f32>,
     wave_rings: array<vec4<f32>, 8>,
-    // [ring_count, linear_light (0 = premul sRGB, 1 = sRGB-encoded premul linear), 0, 0].
+    // [ring_count, linear_light (0 = premul sRGB, 1 = sRGB-encoded premul linear), native page, 0].
     wave_meta: vec4<u32>,
     // Content gloss & rounded-shadow radius: [strength, tilt_x (rad), tilt_y (rad), corner_radius_px].
     content_gloss: vec4<f32>,
@@ -98,6 +98,12 @@ fn rounded_box(p: vec2<f32>, half_size: vec2<f32>, r: f32) -> f32 {
 // Graffitty terminal_sheet_common: additive linear gloss over ink only.
 // Unpremultiplied `lit += content_gloss * lean^3 * 0.12 * ink.a`, then premultiplied
 // by `ink.a` yields `ink_lin.rgb + 0.12 * content_gloss * lean^3 * ink_lin.a^2`.
+// Edge shading and defocus use the fitted device-pixel grid. Only the
+// sharp reconstruction and the pyramid input use the overscanned grid.
+fn page_pixels() -> vec2<f32> {
+    return wall.viewport.zw * select(1., wall.sheet.x, wall.wave_meta.z != 0u);
+}
+
 fn shade_ink(ink_lin: vec4<f32>, content_p: vec2<f32>) -> vec4<f32> {
     let gloss = wall.content_gloss.x;
     if (ink_lin.a <= 1e-5) {
@@ -110,7 +116,7 @@ fn shade_ink(ink_lin: vec4<f32>, content_p: vec2<f32>) -> vec4<f32> {
     // Coverage stays unchanged so the backdrop shows through transparent
     // gaps.
     let margin = max(wall.edge_shadow.zw, vec2<f32>(0.0));
-    let page_px = wall.viewport.zw * max(vec2<f32>(1.0) - margin * 2.0, vec2<f32>(1e-4));
+    let page_px = page_pixels() * max(vec2<f32>(1.0) - margin * 2.0, vec2<f32>(1e-4));
     var band: f32;
     if (wall.content_gloss.w > 0.0) {
         let half_size = page_px * 0.5;
@@ -120,7 +126,7 @@ fn shade_ink(ink_lin: vec4<f32>, content_p: vec2<f32>) -> vec4<f32> {
     } else {
         // Graffitty measures distance from the texture edge at suv = margin + uv *
         // span.
-        let inset = margin * wall.viewport.zw + (vec2<f32>(1.0) - abs(content_p)) * 0.5 * page_px;
+        let inset = margin * page_pixels() + (vec2<f32>(1.0) - abs(content_p)) * 0.5 * page_px;
         band = clamp(1.0 - min(inset.x, inset.y) / max(wall.edge_shadow.y, 1.0), 0.0, 1.0);
     }
     let gain = 1.0 - wall.edge_shadow.x * band * band;
@@ -149,17 +155,59 @@ fn sample_texel(texel: vec2<f32>) -> vec4<f32> {
     return textureSampleLevel(layer, ink, texel / vec2<f32>(textureDimensions(layer)), 0.0);
 }
 
+// A cubic filter (Mitchell's family, B 0.5, C 0.25) in linear light. Each row
+// keeps its light and its width at every phase, so strokes neither pulse nor
+// creep as the sheet moves. Blending stored sRGB values dims strokes that lie
+// between pixels.
+fn even_weights(t: f32) -> vec4<f32> {
+    let near = vec2<f32>(t, 1. - t);
+    let far = near + vec2<f32>(1.);
+    let inner = (near * near * (6. * near - 10.5) + 5.) / 6.;
+    let outer = (((10.5 - 2. * far) * far - 18.) * far + 10.) / 6.;
+    return vec4<f32>(outer.x, inner.x, inner.y, outer.y);
+}
+
+// `srgb_to_linear` within half a color level. It runs 16 times a pixel.
+fn quick_linear(c: vec3<f32>) -> vec3<f32> {
+    return c * (0.0656617 + c * (0.2111892 + c * (1.6949863 + c * (-1.6638832 + c * 0.6957764))));
+}
+
+fn even_sample(p: vec2<f32>, low: vec2<f32>, high: vec2<f32>) -> vec4<f32> {
+    let linear_light = wall.wave_meta.y != 0u;
+    let base = floor(p - vec2<f32>(0.5));
+    let phase = p - vec2<f32>(0.5) - base;
+    let across = even_weights(phase.x);
+    let down = even_weights(phase.y);
+    var sum = vec4<f32>(0.);
+    for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+            let at = clamp(base + vec2<f32>(f32(x) - 0.5, f32(y) - 0.5), low, high);
+            let texel = textureLoad(layer, vec2<i32>(at), 0);
+            let cover = select(max(texel.a, 1e-5), 1., linear_light);
+            let light = quick_linear(clamp(texel.rgb / cover, vec3<f32>(0.), vec3<f32>(1.))) * cover;
+            sum += vec4<f32>(light, texel.a) * across[x] * down[y];
+        }
+    }
+    let alpha = clamp(sum.a, 0., 1.);
+    return encode_output(vec4<f32>(clamp(sum.rgb, vec3<f32>(0.), vec3<f32>(alpha)), alpha), linear_light);
+}
+
 // Boost thin strokes without shifting their center as the sheet moves.
 // Along X, the two neighbors contain the outer pair plus the inner
 // pair with reversed weights. Subtracting them from the inner sum
 // gives center minus the interpolated outer pair. Do the same for Y.
 // Clamp to the enclosing texels to prevent halos.
-fn wall_sample(p: vec2<f32>, low: vec2<f32>, high: vec2<f32>, footprint: f32) -> vec4<f32> {
+//
+// A leaning sheet puts every row at its own phase, and the phases travel
+// as the lean moves. `even` (0 at rest, 1 once leaning) goes over to
+// `even_sample`, which treats every phase alike.
+fn wall_sample(p: vec2<f32>, low: vec2<f32>, high: vec2<f32>, footprint: f32, lean: f32) -> vec4<f32> {
     let phase = fract(p - vec2<f32>(0.5));
     let weight = 0.7 * phase * (vec2<f32>(1.) - phase);
     let center = sample_texel(p);
     let strength = 1.0 - smoothstep(1.05, 1.4, footprint);
-    if (strength == 0.0 || max(weight.x, weight.y) < 0.0005) {
+    let even = strength * smoothstep(0.0, 0.012, lean);
+    if (strength == 0.0 || (even == 0.0 && max(weight.x, weight.y) < 0.0005)) {
         return center;
     }
     let x = vec2<f32>(1., 0.);
@@ -174,7 +222,12 @@ fn wall_sample(p: vec2<f32>, low: vec2<f32>, high: vec2<f32>, footprint: f32) ->
     let detail_x = mix(a + b, c + d, phase.y) - x_pair;
     let detail_y = mix(a + c, b + d, phase.x) - y_pair;
     let corrected = center + strength * (weight.x * detail_x + weight.y * detail_y);
-    let bounded = clamp(corrected, min(min(a, b), min(c, d)), max(max(a, b), max(c, d)));
+    let lowest = min(min(a, b), min(c, d));
+    let highest = max(max(a, b), max(c, d));
+    var bounded = clamp(corrected, lowest, highest);
+    if (even > 0.0) {
+        bounded = mix(bounded, even_sample(p, low, high), even);
+    }
     // A transparent seam can lower coverage faster than the color.
     // Linear-light layers store already-premultiplied RGB encoded as sRGB.
     if (any(bounded.rgb > bounded.aaa)) {
@@ -209,7 +262,7 @@ fn layer_ink(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let has_page = span.x > 1e-4 && span.y > 1e-4;
     let safe_span = max(span, vec2<f32>(1e-4));
     var uv = (wall_uv - margin) / safe_span;
-    let edge = min(wall_uv - margin, (vec2<f32>(1.0) - margin) - wall_uv) * wall.viewport.zw;
+    let edge = min(wall_uv - margin, (vec2<f32>(1.0) - margin) - wall_uv) * page_pixels();
     var cover = select(0.0, clamp(min(edge.x, edge.y) + 0.5, 0.0, 1.0), valid && has_page);
     if (cover > 0.0 && wall.saddle.w > 0.0) {
         var sheet = (uv - wall.sheet.yz) / wall.sheet.x;
@@ -249,12 +302,12 @@ fn layer_ink(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let low = wall.viewport.xy + vec2<f32>(0.5);
     let high = max(low, wall.viewport.xy + wall.viewport.zw - vec2<f32>(0.5));
     let texel = clamp(wall.viewport.xy + uv * wall.viewport.zw, low, high);
-    let color = wall_sample(texel, low, high, footprint);
+    let color = wall_sample(texel, low, high, footprint, length(wall.content_gloss.yz));
     let linear_light = wall.wave_meta.y != 0u;
     let has_shading = wall.content_gloss.x > 0.0 || wall.edge_shadow.x > 0.0;
     let radius = min(wall.lens.z, abs(1.0 - wall.lens.x / max(depth, 0.01)) * wall.lens.y);
     if (radius > 0.45 && wall.lens.w > 0.5) {
-        let sigma = radius * 0.408248 * footprint;
+        let sigma = radius * 0.408248 * footprint * select(1., wall.sheet.x, wall.wave_meta.z != 0u);
         let s2 = sigma * sigma;
         let sharp_lin = decode_source(color, linear_light);
         var blurred_lin = sharp_lin;

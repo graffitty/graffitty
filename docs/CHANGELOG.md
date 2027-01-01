@@ -6,16 +6,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.0.25] - 2026-12-31
 ### :sparkles: New Features
+- **macos**: move, zoom and arrange the workspace with your hands in front of the camera (experimental) ([#28](https://github.com/graffitty/graffitty/pull/28)). Press F4 and download the hand model once. See [Hand gestures](everyday-use/hand-gestures.md).
 - **cli**: `gft dev node-mock agy` runs a scripted Antigravity terminal, for demos and tests. The other mocks moved to the same command: `node-mock claude`, `codex`, `systemone` and `slack-send` replace `claude-mock`, `codex-mock`, `systemone-mock` and `slack-send-demo`.
+- **cli**: name the neighbor pane with its side, as in `--side right:t3`, on `gft pane run`, `pane place`, `chromium new` and `graph spawn`. `gft pane select` takes `--side` too ([#28](https://github.com/graffitty/graffitty/pull/28)).
+- **filetree**: Space, then `y`, copies to the system clipboard ([#28](https://github.com/graffitty/graffitty/pull/28)).
 
 ### :bug: Bug Fixes
 - **panes**: a pane's status strip (title, CPU, memory and agent) shows at any zoom when there is room beside the pane ([#28](https://github.com/graffitty/graffitty/pull/28)). It used to hide above 80%.
+- **panes**: a pane's status strip stays beside its pane while you switch tabs or sessions ([#28](https://github.com/graffitty/graffitty/pull/28)). It drifted away when the tab's view had moved.
 - **panes**: with adaptive zoom, closing a terminal zooms out smoothly when a rule ends typing effects in the next pane's app ([#28](https://github.com/graffitty/graffitty/pull/28)). The view used to jump.
 - **windows**: a panel in a window of its own no longer has white marks at its four corners ([#28](https://github.com/graffitty/graffitty/pull/28)).
 - **sessions**: dragging the Sessions panel out and back in one go no longer folds a computer's session list ([#28](https://github.com/graffitty/graffitty/pull/28)).
+- **sessions**: dragging a computer's name out of its place no longer folds or unfolds its session list ([#28](https://github.com/graffitty/graffitty/pull/28)).
+- **sessions**: dragging a saved server onto another one moves it there again ([#28](https://github.com/graffitty/graffitty/pull/28)).
 - **servers**: on phones, going to another server plays the session transition and keeps your panel sizes ([#28](https://github.com/graffitty/graffitty/pull/28)).
 - **messages**: dismissing messages in one window closes them in every window ([#28](https://github.com/graffitty/graffitty/pull/28)).
 - **android**: the Messages panel shows its text at once ([#28](https://github.com/graffitty/graffitty/pull/28)). It could stay blank until you touched it.
+- **terminal**: rows of text and box lines no longer shake while the view zooms or tilts ([#28](https://github.com/graffitty/graffitty/pull/28)). Korean and other text from a system font shook the most.
 
 ## [v0.0.24] - 2026-12-30
 ### :bug: Bug Fixes

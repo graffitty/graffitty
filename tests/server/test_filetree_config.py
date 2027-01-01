@@ -96,6 +96,32 @@ class FiletreeConfig(unittest.TestCase):
         self.assertEqual(state["col1"], 5)   # 'Case_word'
         self.assertEqual(state["col2"], 10)  # 'word'
 
+    def test_space_y_yanks_to_the_system_clipboard(self):
+        _, env, command = self.sandboxed()
+        env["PATH"] = str(self.root / "empty-path")
+        probe = (
+            "lua local provider = vim.g.clipboard; local copied = {};"
+            " local function copy(name) return function(lines) copied[name] = lines end end;"
+            " local function paste() return {} end;"
+            " vim.g.clipboard = {name = 'probe', copy = {['+'] = copy('plus'), ['*'] = copy('star')},"
+            " paste = {['+'] = paste, ['*'] = paste}};"
+            " local function keys(text) vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(text, true, false, true), 'tx', false) end;"
+            " vim.api.nvim_buf_set_lines(0, 0, -1, false, {'first second'});"
+            " vim.api.nvim_win_set_cursor(0, {1, 0}); keys('<space>yiw'); local operator = copied.plus;"
+            " vim.api.nvim_win_set_cursor(0, {1, 6}); keys('viw<space>y');"
+            " io.stdout:write(vim.json.encode({provider = provider, operator = operator, visual = copied.plus,"
+            " other = copied.star == nil}))"
+        )
+        result = subprocess.run([*command, "+" + probe, "+qa!"], env=env, capture_output=True,
+                                text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        state = json.loads(result.stdout)
+        self.assertEqual(state["provider"], "osc52")
+        self.assertEqual(state["operator"], ["first"])
+        self.assertEqual(state["visual"], ["second"])
+        self.assertTrue(state["other"])
+
     def test_every_write_stays_in_the_pane_sandbox(self):
         sandbox, env, command = self.sandboxed()
         edited = self.root / "work/edited.txt"

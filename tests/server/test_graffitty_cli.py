@@ -189,10 +189,12 @@ class CliTests(unittest.TestCase):
             (["graph", "list"], "graph.list", {}),
             (["graph", "adjacent"], "graph.adjacent", {}),
             (["graph", "spawn", "--provider", "claude"], "graph.spawn", {"provider": "claude"}),
-            (["graph", "spawn", "--provider", "pi", "--side", "right", "--of", "t3"], "graph.spawn", {"provider": "pi", "side": "right", "of": "t3"}),
+            (["graph", "spawn", "--provider", "pi", "--side", "right:t3"], "graph.spawn", {"provider": "pi", "side": "right", "of": "t3"}),
             (["pane", "run", "--name", "build", "--side", "below", "cargo", "build", "--release"], "terminal.run", {"name": "build", "side": "below", "command": "cargo build --release"}),
             (["pane", "run", "--agent", "codex", "--model", "gpt-6", "--agent-arg=--no-daemon", "--outlive-parent", "--at", "40,900", "--size", "600x300"], "terminal.run", {"agent": "codex", "model": "gpt-6", "agent_args": ["--no-daemon"], "outlive_parent": True, "x": 40.0, "y": 900.0, "width": 600.0, "height": 300.0}),
             (["pane", "run"], "terminal.run", {}),
+            (["pane", "place", "--target", "t8", "--side", "below:t7"], "pane.place", {"target": "t8", "side": "below", "of": "t7"}),
+            # Upgrade period, remove on 2027-02-01 (AGENTS.md).
             (["pane", "place", "--target", "t8", "--side", "below", "--of", "t7"], "pane.place", {"target": "t8", "side": "below", "of": "t7"}),
             (["graph", "connect", "--from", "t1", "--to", "t2", "--turn-completed"], "graph.connect", {"from": "t1", "to": "t2", "read": False, "send": False, "turn_completed": True, "muted": False, "from_port": "", "to_port": ""}),
             (["graph", "read", "--node", "t1"], "graph.read", {"node": "t1"}),

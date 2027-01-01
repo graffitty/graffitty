@@ -634,3 +634,69 @@ fn a_release_from_another_drag_folds_no_server() {
     }
     assert!(mods.take_requests().is_empty());
 }
+
+/// A server's header dragged away is no click, wherever the button comes up: outside the panel, on
+/// empty space, or back over the header.
+#[test]
+fn dragging_a_server_out_folds_nothing() {
+    let (mut mods, copy, _) = setup_sessions_mod();
+    mods.publish("sessions", json!([
+        {"id":"local", "local":true, "connected":true, "sessions":[{"id":"$1", "name":"one"}]},
+        {"id":"remote", "name":"Remote", "saved":true, "connected":true, "sessions":[{"id":"$2", "name":"two"}]}
+    ]));
+    let all = vec!["session-local-$1", "session-remote-$2"];
+    for key in ["server-local", "server-remote"] {
+        for folded in [false, true] {
+            let at = point(&frame(&mut mods, copy), key);
+            if folded {
+                click(&mut mods, copy, at);
+            }
+            let before = order(&frame(&mut mods, copy));
+            assert_eq!(before == all, !folded);
+            for away in [(900.0, 250.0), (-200.0, at.1), (180.0, 400.0)] {
+                let at = point(&frame(&mut mods, copy), key);
+                drag(&mut mods, copy, at, away);
+                assert_eq!(order(&frame(&mut mods, copy)), before, "{key} let go at {away:?}");
+                // Out and back again.
+                mods.pointer(copy, PointerEvent::Down { x: at.0, y: at.1, button: Button::Left, click_count: 1 });
+                for (x, y) in [away, at] {
+                    mods.pointer(copy, PointerEvent::Move { x, y });
+                    frame(&mut mods, copy);
+                }
+                mods.pointer(copy, PointerEvent::Up { x: at.0, y: at.1, button: Button::Left });
+                assert_eq!(order(&frame(&mut mods, copy)), before, "{key} back from {away:?}");
+            }
+            if folded {
+                let at = point(&frame(&mut mods, copy), key);
+                click(&mut mods, copy, at);
+                assert_eq!(order(&frame(&mut mods, copy)), all, "the next click still unfolds {key}");
+            }
+        }
+    }
+    assert!(mods.take_requests().is_empty());
+}
+
+/// Saved servers change places when one is dropped on the other. This computer keeps its place.
+#[test]
+fn dropping_a_server_on_another_moves_it() {
+    let (mut mods, copy, _) = setup_sessions_mod();
+    let server = |id: &str| json!({"id":id, "name":id, "saved":true, "connected":true, "sessions":[{"id":"$1", "name":"one"}]});
+    mods.publish("sessions", json!([{"id":"local", "local":true, "connected":true, "sessions":[]}, server("a"), server("b")]));
+    for (from, to, moved) in [("a", "b", Some(false)), ("b", "a", Some(true)), ("a", "local", None), ("local", "a", None)] {
+        let hits = frame(&mut mods, copy);
+        let (start, end) = (point(&hits, &format!("server-{from}")), point(&hits, &format!("server-{to}")));
+        mods.pointer(copy, PointerEvent::Down { x: start.0, y: start.1, button: Button::Left, click_count: 1 });
+        mods.pointer(copy, PointerEvent::Move { x: end.0, y: end.1 });
+        frame(&mut mods, copy);
+        mods.pointer(copy, PointerEvent::Up { x: end.0, y: end.1, button: Button::Left });
+        let asked: Vec<_> = mods.take_requests().into_iter().map(|r| format!("{r:?}")).collect();
+        match moved {
+            None => assert!(asked.is_empty(), "{from} on {to}: {asked:?}"),
+            Some(before) => {
+                assert_eq!(asked.len(), 1, "{from} on {to}: {asked:?}");
+                assert!(asked[0].contains("MoveServer") && asked[0].contains(&format!("{before}")), "{asked:?}");
+            }
+        }
+        assert_eq!(order(&frame(&mut mods, copy)).len(), 2, "no list folded");
+    }
+}

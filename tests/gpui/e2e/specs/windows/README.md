@@ -15,6 +15,7 @@ same. PowerShell 7 is the main demo shell.
 | pane-titles | Working-directory and application titles in normal PowerShell 5.1/7 panes, with integration on/off |
 | elevated-pane-titles | The same title matrix under an explicitly elevated Windows token; localized Administrator prefixes never replace the cwd |
 | korean-ime-dpi | Physical Korean IME, 150% DPI, native focus, window movement and Chromium presentation |
+| typing-zoom-rows | Rows drawn without a terminal picture of their own keep their spacing during a zoom |
 
 Run them on a Windows PC from this computer:
 

@@ -5550,6 +5550,13 @@ impl Window {
         }
     }
 
+    /// The baseline of a system glyph: exact inside `with_glyph_mask_density`,
+    /// whole device pixels elsewhere. Sampling between pixels needs a mask with
+    /// a transparent edge: Apple's have one, `pad_mask` adds it elsewhere.
+    fn glyph_row(&self, exact: ScaledPixels, whole: ScaledPixels) -> ScaledPixels {
+        if self.glyph_mask_density.is_some() { exact } else { whole }
+    }
+
     /// Draw embedded monochrome glyphs on the content's raster grid.
     pub fn with_glyph_mask_density<R>(
         &mut self,
@@ -5651,8 +5658,8 @@ impl Window {
             Some(scale_factor)
         } else {
             self.glyph_mask_density
-                // Android uses Swash at an explicit physical size for moving terminal text.
-                .filter(|_| cfg!(target_os = "android") || self.text_system().has_grid_mask(font_id))
+                // Outside Apple platforms, moving terminal text uses a mask at an explicit physical size.
+                .filter(|_| !cfg!(any(target_os = "macos", target_os = "ios")) || self.text_system().has_grid_mask(font_id))
         };
         let mask_scale = density.unwrap_or(scale_factor);
         #[cfg(debug_assertions)]
@@ -5697,9 +5704,9 @@ impl Window {
             && self.glyph_background.is_none()
             && self.should_use_subpixel_rendering(font_id, font_size);
         let dilation = self.text_system().glyph_dilation_for_color(color);
-        // Swash uses size × scale. Cache just that product for integer-pen
+        // Swash and DirectWrite use size × scale. Cache just that product for integer-pen
         // masks while keeping the original transform for placement and clipping.
-        let (font_size, raster_scale) = if cfg!(target_os = "android") && !root_grid && density.is_some() {
+        let (font_size, raster_scale) = if !cfg!(any(target_os = "macos", target_os = "ios")) && !root_grid && density.is_some() {
             (px(crate::grid_mask::strike_pixels(font_size.0, mask_scale)), 1.)
         } else {
             (font_size, mask_scale)
@@ -5722,19 +5729,8 @@ impl Window {
             let tile = self
                 .sprite_atlas
                 .get_or_insert_with(params.clone().into(), &mut || {
-                    let (mut size, mut bytes) = self.text_system().rasterize_glyph(&params)?;
-                    if params.grid_mask {
-                        // Transparent neighbors let the bilinear footprint extend past the ink.
-                        let (w, h) = (size.width.0 as usize, size.height.0 as usize);
-                        let stride = w + 2;
-                        let mut padded = vec![0; stride * (h + 2)];
-                        for (y, row) in bytes.chunks_exact(w).enumerate() {
-                            let start = (y + 1) * stride + 1;
-                            padded[start..start + w].copy_from_slice(row);
-                        }
-                        size = size.map(|v| DevicePixels(v.0 + 2));
-                        bytes = padded;
-                    }
+                    let (size, bytes) = self.text_system().rasterize_glyph(&params)?;
+                    let (size, bytes) = if params.grid_mask { pad_mask(size, bytes, 1) } else { (size, bytes) };
                     Ok(Some((size, Cow::Owned(bytes))))
                 })?
                 .expect("Callback above only errors or returns Some");
@@ -5745,7 +5741,9 @@ impl Window {
             } else if density.is_some() {
                 glyph_origin.map(|px| px.floor())
             } else {
-                integer_origin
+                // Graffitty: a system font in the same content keeps its row's
+                // exact height too, or each row shakes on its own in a zoom.
+                point(integer_origin.x, self.glyph_row(glyph_origin.y, integer_origin.y))
             };
             let gutter = i32::from(params.grid_mask);
             let ink_origin = pen + raster_bounds.origin.map(ScaledPixels::from);
@@ -5859,7 +5857,8 @@ impl Window {
 
         let scale_factor = self.scale_factor();
         let glyph_origin = origin.scale(scale_factor);
-        let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
+        let mut integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
+        integer_origin.y = self.glyph_row(glyph_origin.y, integer_origin.y);
         let params = RenderGlyphParams {
             font_id,
             glyph_id,
@@ -5869,7 +5868,7 @@ impl Window {
             is_emoji: true,
             subpixel_rendering: false,
             dilation: 0,
-            grid_mask: false,
+            grid_mask: !cfg!(any(target_os = "macos", target_os = "ios")) && self.glyph_mask_density.is_some(),
             treatment: GlyphTreatment::Fill,
         };
 
@@ -5879,12 +5878,14 @@ impl Window {
                 .sprite_atlas
                 .get_or_insert_with(params.clone().into(), &mut || {
                     let (size, bytes) = self.text_system().rasterize_glyph(&params)?;
+                    let (size, bytes) = if params.grid_mask { pad_mask(size, bytes, 4) } else { (size, bytes) };
                     Ok(Some((size, Cow::Owned(bytes))))
                 })?
                 .expect("Callback above only errors or returns Some");
 
+            let gutter = i32::from(params.grid_mask);
             let bounds = Bounds {
-                origin: integer_origin + raster_bounds.origin.map(Into::into),
+                origin: integer_origin + raster_bounds.origin.map(|v| ScaledPixels(v.0 as f32 - gutter as f32)),
                 size: tile.bounds.size.map(Into::into),
             };
             self.note_glyph_ink(origin, bounds);
@@ -6162,7 +6163,7 @@ impl Window {
         paint: impl FnMut(bool, &mut Window),
         filter: impl FnMut(&crate::LayerTexture, &mut dyn std::any::Any) -> Option<crate::LayerTexture>,
     ) {
-        self.filter_group(bounds, extent, paint, filter);
+        self.filter_group(bounds, extent, None, paint, filter);
     }
 
     /// Keep the pre-projection scene for transitions that need individual panes.
@@ -6170,10 +6171,11 @@ impl Window {
     pub fn paint_projected_layer(
         &mut self,
         bounds: Bounds<Pixels>,
+        raster: Option<crate::LayerRaster>,
         paint: impl FnMut(bool, &mut Window),
         filter: impl FnMut(&crate::LayerTexture, &mut dyn std::any::Any) -> Option<crate::LayerTexture>,
     ) -> Option<FrameSnapshot> {
-        self.filter_group(bounds, None, paint, filter)
+        self.filter_group(bounds, None, raster, paint, filter)
             .map(|operations| FrameSnapshot(std::rc::Rc::new(operations)))
     }
 
@@ -6181,6 +6183,7 @@ impl Window {
         &mut self,
         bounds: Bounds<Pixels>,
         extent: Option<[u64; 2]>,
+        raster: Option<crate::LayerRaster>,
         mut paint: impl FnMut(bool, &mut Window),
         mut filter: impl FnMut(&crate::LayerTexture, &mut dyn std::any::Any) -> Option<crate::LayerTexture>,
     ) -> Option<Vec<crate::scene::PaintOperation>> {
@@ -6201,7 +6204,13 @@ impl Window {
         self.element_opacity = saved_opacity;
         let mut layer = std::mem::replace(&mut self.next_frame.scene, parent);
         layer.finish();
-        if let Some(texture) = self.platform_window.filter_layer(&layer, extent, &mut filter) {
+        let target = if let Some(raster) = raster {
+            raster.apply(&mut layer);
+            Some(raster.extent)
+        } else {
+            extent
+        };
+        if let Some(texture) = self.platform_window.filter_layer(&layer, target, &mut filter) {
             let scale = self.scale_factor();
             self.next_frame.scene.insert_primitive(crate::PaintSurface {
                 order: 0,
@@ -12290,4 +12299,17 @@ mod inspector_tests {
         })
         .expect("closed inspector has no bookkeeping and no style overrides");
     }
+}
+
+/// Surround a glyph with one transparent pixel, so sampling it between device
+/// pixels can extend past its ink. `channels`: bytes per pixel.
+fn pad_mask(size: Size<DevicePixels>, bytes: Vec<u8>, channels: usize) -> (Size<DevicePixels>, Vec<u8>) {
+    let (row, rows) = (size.width.0 as usize * channels, size.height.0 as usize);
+    let stride = row + 2 * channels;
+    let mut padded = vec![0; stride * (rows + 2)];
+    for (y, source) in bytes.chunks_exact(row).enumerate() {
+        let start = (y + 1) * stride + channels;
+        padded[start..start + row].copy_from_slice(source);
+    }
+    (size.map(|v| DevicePixels(v.0 + 2)), padded)
 }

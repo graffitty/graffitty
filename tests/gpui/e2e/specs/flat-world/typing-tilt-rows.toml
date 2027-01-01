@@ -1,0 +1,10 @@
+name = "typing-tilt-rows"
+instructions = "typing-tilt-rows.md"
+goal = "Keep terminal rows evenly spaced while typing tilts Main View in 3D"
+verify = "visual_continuity"
+tool_budget = 80
+turn_timeout_seconds = 240
+
+[[stages]]
+name = "Type in Korean and box lines while the view tilts"
+tools = []

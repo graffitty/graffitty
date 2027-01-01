@@ -57,10 +57,12 @@ fn main() {
         // Finder "Open in Graffitty" / "New Graffitty at Folder" NSServices provider.
         println!("cargo:rerun-if-changed=src/folder_services_macos.mm");
         println!("cargo:rerun-if-changed=src/menu_hints.mm");
+        println!("cargo:rerun-if-changed=src/hand_camera_macos.mm");
         cc::Build::new()
             .cpp(true)
             .file("src/folder_services_macos.mm")
             .file("src/menu_hints.mm")
+            .file("src/hand_camera_macos.mm")
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=11.0")
             .compile("gpui_folder_services");
@@ -90,6 +92,8 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Graffitty uses the microphone for pane dictation.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Graffitty uses the camera when you turn on hand gestures.</string>
 </dict>
 </plist>
 "#;

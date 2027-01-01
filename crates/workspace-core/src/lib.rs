@@ -4,6 +4,7 @@ pub mod graph_history;
 pub mod graph_visual;
 mod graph_journal;
 pub mod layout_ops;
+pub mod monitor_grid;
 pub mod motion;
 pub mod navigation;
 pub mod pane_id;

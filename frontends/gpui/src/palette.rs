@@ -186,6 +186,12 @@ pub(super) fn command_rows(state: &MenuState) -> Vec<Row> {
     }
     action("View::Agents Panel", Agents, state.agents);
     action("View::Pane Status Panel", PaneStatus, state.pane_status);
+    // Hand tracking runs on macOS only.
+    #[cfg(target_os = "macos")]
+    {
+        action("View::Hand Gestures (Experimental)", HandGestures, false);
+        action("View::Act on gestures", ToggleGestureActions, false);
+    }
     action("View::Resource Monitor Panel", ResourceMonitor, state.resource_monitor);
     action("View::Messages Panel", Messages, state.messages);
     action("View::Notifications Panel", Notifications, state.notifications);

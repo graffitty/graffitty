@@ -121,6 +121,8 @@ def assemble(output: pathlib.Path) -> None:
             "NSRequiredContext": {"NSApplicationIdentifier": "com.apple.finder"},
         }],
         "NSMicrophoneUsageDescription": "Graffitty uses the microphone when you dictate text into a pane.",
+        # Same text as frontends/gpui/build.rs. Hand gestures are experimental.
+        "NSCameraUsageDescription": "Graffitty uses the camera when you turn on hand gestures.",
     }
     (output / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     licenses = resources / "Licenses"
@@ -128,6 +130,8 @@ def assemble(output: pathlib.Path) -> None:
     for path in [
         ROOT / "fork/cef/artifacts/macos-arm64/sdk/LICENSE.txt",
         ROOT / "licenses/godotty-MIT.txt",
+        # Hand tracking links ONNX Runtime. The hand model is a separate download with its own notice.
+        ROOT / "licenses/onnxruntime-MIT.txt",
         ROOT / "fork/portable-pty/LICENSE",
         ROOT / ".cache/chromium-video/aarch64-apple-darwin/COPYING.LGPLv2.1",
     ]:

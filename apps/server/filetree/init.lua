@@ -72,6 +72,10 @@ end
 -- Set prefix before sourcing vim-wordmotion (matches treemux `<space>w`/`b`/`e`).
 vim.g.wordmotion_prefix = "<space>"
 vim.cmd.packadd("vim-wordmotion")
+-- `<space>y` yanks to the system clipboard, as `"+y` does. OSC 52 carries it to
+-- the clipboard of the app showing the tree, also when the tree runs on a server.
+vim.g.clipboard = "osc52"
+vim.keymap.set({ "n", "x" }, "<space>y", '"+y', { desc = "Yank to the system clipboard" })
 require("tokyonight").setup({ transparent = true })
 vim.cmd.colorscheme("tokyonight-night")
 require("nvim-web-devicons").setup({ default = true })

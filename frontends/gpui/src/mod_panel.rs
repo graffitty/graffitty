@@ -420,6 +420,9 @@ pub struct Panels {
     /// Layer-level pane strip opacity (kept at 1.0 during FitMotion now that
     /// each strip carries its own per-strip alpha).
     pub(super) strip_fade: Cell<f32>,
+    /// Each strip as drawn in the last frame, with its pane, in every tab layer.
+    #[cfg(feature = "e2e")]
+    pub(super) drawn_strips: std::cell::RefCell<Vec<(String, [f32; 4], [f32; 4])>>,
     /// The window's display scale, set by the workspace before it paints the
     /// pane headers: their icons rasterize for it (`pane_header_element`).
     pub(super) header_display_scale: Cell<f32>,
@@ -770,6 +773,8 @@ impl Panels {
             began: Instant::now(),
             timer_wake: None,
             strip_fade: Cell::new(1.),
+            #[cfg(feature = "e2e")]
+            drawn_strips: Default::default(),
             header_display_scale: Cell::new(2.),
             overlays: Default::default(),
         }
@@ -3554,6 +3559,11 @@ impl Desktop {
             let interactive = interactive && !blocked;
             animated |= frame.animated_text;
             if !rects.contains_key(&key) { continue; }
+            #[cfg(feature = "e2e")]
+            let pane = rects[&key];
+            #[cfg(feature = "e2e")]
+            self.mod_panels.borrow().drawn_strips.borrow_mut().push((key.clone(), [x, y, w, h],
+                [ox + (pane[0] - area[0]) * scale, oy + (pane[1] - area[1]) * scale, pane[2] * scale, pane[3] * scale]));
             let draw_scale = (w / frame.size.0.max(1.)).min(h / frame.size.1.max(1.)).max(0.01);
             let scaled = (draw_scale - 1.).abs() > 1e-3;
             let strip_tips: Vec<(usize, Rect, String)> = if interactive && !self.touch.enabled {

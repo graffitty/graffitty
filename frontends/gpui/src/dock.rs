@@ -256,21 +256,24 @@ impl AssetSource for Icons {
     }
 }
 use graffitty_client_config::mods::Side;
-pub const PANELS: [&str; 6] = [
+pub(super) const HANDS: usize = 6;
+pub const PANELS: [&str; 7] = [
     "agents",
     "sessions",
     "pane-status",
     "resource-monitor",
     "notifications",
     "messages",
+    "hand-gestures",
 ];
-pub const TITLES: [&str; 6] = [
+pub const TITLES: [&str; 7] = [
     "Agents",
     "Sessions",
     "Pane Status",
     "Resource Monitor",
     "Notifications",
     "Graffitty messages",
+    "Hand Gestures",
 ];
 const SIDES: [Side; 4] = [Side::Left, Side::Right, Side::Top, Side::Bottom];
 pub(super) const COMPACT: f32 = bands::COMPACT_WIDTH;
@@ -1372,8 +1375,9 @@ impl DockLayout {
 
     /// Whether panel `id`, just opened, must show the hidden docks: it is
     /// docked in them. A floating panel is not (`open_floating` shows them).
+    /// Hand Gestures can start tracking while the docks stay hidden.
     pub(super) fn reveals(&self, id: usize) -> bool {
-        self.hidden && self.floating[id].is_none() && self.columns.iter().any(|c| c.contains(&id))
+        id != HANDS && self.hidden && self.floating[id].is_none() && self.columns.iter().any(|c| c.contains(&id))
     }
     pub fn preferences(&self) -> Preferences {
         // A scheduled window still docked where it floats from is saved as
@@ -2053,7 +2057,7 @@ impl FloatingPanel {
 impl Desktop {
     fn panel_allows(&self, id: usize, side: Side) -> bool {
         let name = self.docks.name(id);
-        matches!(name, "notifications" | "messages")
+        matches!(name, "notifications" | "messages" | "hand-gestures")
             || self.settings.mods.get(name).is_some_and(|spec| {
                 spec.enabled != Some(false) && spec.sides.as_ref().is_none_or(|s| s.contains(&side))
             })
@@ -2110,7 +2114,10 @@ impl Desktop {
     fn open_floating(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(home) = (0..4).find(|&side| self.panel_allows(index, SIDES[side])) else { return };
         self.docks.columns[home].push(index);
-        self.docks.hidden = false;
+        let present = index != HANDS;
+        if present {
+            self.docks.hidden = false;
+        }
         let owner = cx.entity();
         let host = self.host_window;
         cx.defer(move |cx| {
@@ -2125,7 +2132,7 @@ impl Desktop {
                 }
                 let origin = at.map_or(origin, |[x, y]| point(px(x), px(y)));
                 owner.update(cx, |ui, cx| {
-                    let result = ui.float_panel(index, Bounds::new(origin, extent), true, win, cx);
+                    let result = ui.float_panel(index, Bounds::new(origin, extent), present, win, cx);
                     ui.result(result, cx);
                 });
             });
@@ -2238,6 +2245,10 @@ impl Desktop {
     }
 
     pub fn toggle_panel(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index == HANDS {
+            self.toggle_hands(false, cx);
+            return;
+        }
         if index != MESSAGES && index != NOTIFICATIONS && !self.docks.panel_open(index)
             && let Some(member) = &self.monitor
         {
@@ -2259,7 +2270,7 @@ impl Desktop {
         self.toggle_local_panel(index, cx);
     }
 
-    fn toggle_local_panel(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn toggle_local_panel(&mut self, index: usize, cx: &mut Context<Self>) {
         // PanelWindow.open: a disabled mod panel never opens; it may still
         // close if a settings reload disabled it while open.
         if refuses_open(self.settings.mods.get(self.docks.name(index)), self.docks.panel_open(index)) {
@@ -2307,6 +2318,8 @@ impl Desktop {
             return;
         } else if let Some(closed) = self.docks.closed[index].take().filter(|c| self.panel_allows(index, SIDES[c.side])) {
             self.docks.reopen_at(index, closed);
+        } else if index == HANDS {
+            self.docks.dock_band(HANDS, 3, hand_panel::HEIGHT, false);
         } else if self.docks.name(index) == "notifications" {
             // ListDockSpace.dock_default: a new sidebar starts as its compact
             // rail; the stored expanded width stays for expanding.
@@ -2500,6 +2513,9 @@ impl Desktop {
                     cx.stop_propagation();
                 }),
             );
+        }
+        if index == HANDS {
+            return content.children(self.hand_panel(window, cx));
         }
         if name == "notifications" {
             return self.notice_list(content, compact, cx);
@@ -2919,6 +2935,18 @@ impl Desktop {
             })
             .collect();
         self.docks.restore_closed_floating(prefs);
+        // Restore placement without opening a camera on startup.
+        if !self.hands.open {
+            if let Some(side) = self.docks.side_of(HANDS) {
+                self.docks.closed[HANDS] = Some(self.docks.closing_place(HANDS, side));
+                self.docks.remove_panel(HANDS);
+            }
+            if let Some(bounds) = floating[HANDS].take() {
+                self.docks.last_floating[HANDS] = Some(bounds);
+                self.docks.closed_floating[HANDS] = true;
+                self.docks.closed[HANDS] = None;
+            }
+        }
         // ListDockSpace: Cmd+B's hidden docks are window state only; every
         // launch shows them.
         for (id, rect) in floating.iter().enumerate() {
@@ -3390,12 +3418,15 @@ impl Desktop {
             if folded {
                 opened.size.height = px(FLOATING_TITLE) * (1. / scale);
             }
+            let visible = present || !owner.read(cx).docks.hidden;
             let result = cx.open_window(
                 WindowOptions {
                     #[cfg(target_os = "linux")]
                     app_id: Some(crate::DESKTOP_APP_ID.into()),
                     #[cfg(target_os = "macos")]
                     srgb_window: true,
+                    show: visible,
+                    focus: visible,
                     window_bounds: Some(WindowBounds::Windowed(opened)),
                     // The title names the window for the system; we draw no bar.
                     titlebar: Some(TitlebarOptions {
@@ -4279,7 +4310,7 @@ impl Desktop {
             let _ = target.update(cx, |dest, win, cx| {
                 for (key, side, folded, scale) in docked {
                     let Some(panel) = dest.docks.panel_by_key(&key) else { continue };
-                    if dest.docks.panel_open(panel) {
+                    if panel == HANDS || dest.docks.panel_open(panel) {
                         continue;
                     }
                     dest.docks.folded[panel] = folded;
@@ -4305,7 +4336,7 @@ impl Desktop {
                 }
                 for (key, home, folded, scale, [x, y, w, h]) in floating {
                     let Some(panel) = dest.docks.panel_by_key(&key) else { continue };
-                    if dest.docks.panel_open(panel) {
+                    if panel == HANDS || dest.docks.panel_open(panel) {
                         continue;
                     }
                     dest.docks.folded[panel] = folded;
@@ -4444,7 +4475,8 @@ impl Desktop {
             cx.notify();
         }
         // Cross-window docking: hit-test all other Desktop windows (including Multi-Monitor).
-        if let Some((target, local)) = peer {
+        // A camera belongs to its workspace window, including when floating.
+        if panel != HANDS && let Some((target, local)) = peer {
             if self.docks.cross_preview.is_some_and(|prev| prev != target) {
                 self.clear_cross_preview(panel, cx);
             }
@@ -5908,6 +5940,31 @@ mod fold_tests {
     use super::{DockLayout, MIN_PANEL};
     use graffitty_client_config::bindings::Platform;
     use graffitty_client_config::config::resolve_documents;
+
+    #[test]
+    fn hand_camera_folds_and_reopens_in_its_dock() {
+        let settings = resolve_documents(vec![], Platform::Macos).unwrap();
+        let mut docks = DockLayout::new(&settings, false);
+        let panel = super::HANDS;
+        assert!(!docks.panel_open(panel));
+        assert_eq!(docks.name(panel), "hand-gestures");
+        docks.dock_band(panel, 3, crate::hand_panel::HEIGHT, false);
+        docks.hidden = true;
+        assert!(!docks.reveals(panel));
+        assert_eq!(docks.insets(1280., 800.), [0.; 4]);
+        docks.hidden = false;
+        let full = docks.insets(1280., 800.)[3];
+        docks.folded[panel] = true;
+        let folded = docks.insets(1280., 800.)[3];
+        assert!(folded > 0. && folded < full);
+        let place = docks.closing_place(panel, 3);
+        docks.remove_panel(panel);
+        docks.reopen_at(panel, place);
+        assert_eq!(docks.side_of(panel), Some(3));
+        assert_eq!(docks.insets(1280., 800.)[3], folded);
+        docks.folded[panel] = false;
+        assert_eq!(docks.insets(1280., 800.)[3], full);
+    }
 
     /// A fold ends at the drag minimum, times the
     /// column's largest magnification, and the terminal starts right after

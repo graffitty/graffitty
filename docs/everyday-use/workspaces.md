@@ -142,7 +142,7 @@ gft tiling view main
 Run `gft tiling expand-pane-to-main-view` again to restore the original
 split. The command needs at least two tiles in Main View.
 
-`gft pane select -L/-D/-U/-R` includes floating neighbors.
+`gft pane select --side <side>` includes floating neighbors.
 `gft tiling focus left` stays tiled. Use `gft tiling --help` for options.
 
 ## Starting directories

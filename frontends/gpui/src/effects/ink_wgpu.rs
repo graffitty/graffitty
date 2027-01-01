@@ -40,6 +40,7 @@ pub(crate) fn paint_terminal_viewport(
     plain_grid: Option<([u16; 2], [f32; 2])>,
     fx: Paint,
     scale: f32,
+    pitch: f32,
     window: &mut Window,
     mut paint: impl FnMut(std::ops::Range<usize>, &Paint, Bounds<Pixels>, f32, &mut Window),
 ) {
@@ -71,7 +72,7 @@ pub(crate) fn paint_terminal_viewport(
         grid,
         native,
         source_scale,
-    }) = viewport_raster(bounds, scale, window)
+    }) = viewport_raster(bounds, scale, pitch, window)
     else {
         return;
     };

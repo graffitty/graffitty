@@ -1231,8 +1231,8 @@ struct Departing {
     graph: graph::diagram::TransitionSnapshot,
     /// Sheet scale at departure, for margin sizing around borders/glows.
     scale: f32,
-    /// Pane-strip cards on screen when it left, in window pixels.
-    strips: Rc<Vec<[f32; 4]>>,
+    /// Pane-strip cards on screen when it left, by pane, in window pixels.
+    strips: Rc<Vec<(Option<u64>, [f32; 4])>>,
     /// When its clock started; None while the arriving session binds.
     started: Option<Instant>,
     /// Each chrome region rasterized once, at its first paint.
@@ -1751,11 +1751,11 @@ impl Desktop {
         // Per-desktop strip cards painted on this desktop's last frame (window pixels),
         // immune to multi-desktop/remote-swipe clears and interrupted Push/Pull layers.
         let tab_bar = self.tab_bar_height();
-        let strips: Vec<[f32; 4]> = if self.painted_strip_fade > 0. {
+        let strips: Vec<_> = if self.painted_strip_fade > 0. {
             self.painted_strips
                 .iter()
                 .filter(|(_, _, _, a)| *a > 0.)
-                .map(|(_, _, [x, y, w, h], _)| [*x, *y + tab_bar, *w, *h])
+                .map(|(key, _, [x, y, w, h], _)| (pane_id::parse(key), [*x, *y + tab_bar, *w, *h]))
                 .collect()
         } else {
             Vec::new()
@@ -3033,7 +3033,7 @@ pub(super) struct ChromeRegion {
     pub kind: ChromeKind,
     /// The captured rectangle, borders and outlines included.
     pub source: [f32; 4],
-    /// What it shrinks about: its own pane, border, or card.
+    /// What it shrinks about: its pane or border. A strip follows its pane.
     pub anchor: [f32; 4],
 }
 
@@ -3054,7 +3054,7 @@ const CHROME_MARGIN: f32 = 12.;
 fn chrome_regions(
     panes: &[(u64, [f32; 4])],
     border: Option<[f32; 4]>,
-    strips: &[[f32; 4]],
+    strips: &[(Option<u64>, [f32; 4])],
     origin: [f32; 2],
     scale: f32,
 ) -> Vec<ChromeRegion> {
@@ -3068,13 +3068,18 @@ fn chrome_regions(
         let rect = [p[0] + origin[0], p[1] + origin[1], p[2], p[3]];
         ChromeRegion { pane_id: Some(id), kind: ChromeKind::Pane, source: grown(rect), anchor: rect }
     });
-    let strips = strips.iter().map(|&rect| ChromeRegion { pane_id: None, kind: ChromeKind::Strip, source: grown(rect), anchor: rect });
-    border.chain(panes).chain(strips).collect()
+    let mut regions: Vec<_> = border.chain(panes).collect();
+    for &(owner, rect) in strips {
+        let pane = regions.iter().find(|region| owner.is_some() && region.pane_id == owner);
+        let anchor = pane.map_or(rect, |pane| pane.anchor);
+        regions.push(ChromeRegion { pane_id: None, kind: ChromeKind::Strip, source: grown(rect), anchor });
+    }
+    regions
 }
 
 /// Where a region is drawn and how opaque, `progress` into the departure:
-/// TabTransition2D fades it by smoothstep(0, 0.3) and shrinks borders, panes
-/// and strips by 6% of that about their own centres.
+/// it fades by smoothstep(0, 0.3). Borders and panes shrink by 6% of that
+/// about their own centres, and a strip with its pane.
 fn chrome_frame(region: &ChromeRegion, progress: f32) -> ([f32; 4], f32) {
     let flight = transition_fade::departure_backing(progress);
     let factor = 1. - transition_fade::BACKING_SHRINK * flight;
@@ -5034,7 +5039,7 @@ mod chrome_tests {
     fn overlapping_title_stays_in_its_pane_crop() {
         let pane = [100., 80., 180., 140.];
         let strip = [105., 86., 120., 20.];
-        let regions = chrome_regions(&[(1, pane), (2, pane)], Some(pane), &[strip], [0.; 2], 1.);
+        let regions = chrome_regions(&[(1, pane), (2, pane)], Some(pane), &[(None, strip)], [0.; 2], 1.);
         let glyph = [112., 92., 8., 12.];
         assert_eq!(chrome_group(glyph, false, &[], pane, &regions), Some(3));
         assert_eq!(terminal_grid_pane(SnapshotKind::Sprite, glyph, &[pane]), Some(0));
@@ -5051,7 +5056,7 @@ mod chrome_tests {
         let browser = [540., 50., 420., 300.];
         let strip = [130., 120., 200., 18.];
         let socket = [496., 186., 12., 12.];
-        let regions = chrome_regions(&[(1, term), (2, browser)], Some(border), &[strip], [0., 40.], 1.);
+        let regions = chrome_regions(&[(1, term), (2, browser)], Some(border), &[(Some(1), strip)], [0., 40.], 1.);
         // Regions are ordered back-to-front: Border -> Panes -> Strips.
         let kinds: Vec<_> = regions.iter().map(|r| r.kind).collect();
         assert_eq!(kinds, [ChromeKind::Border, ChromeKind::Pane, ChromeKind::Pane, ChromeKind::Strip]);
@@ -5075,15 +5080,15 @@ mod chrome_tests {
         for zoom in [0.45, 0.25] {
             let panes = [(1, [100., 60., 800. * zoom, 600. * zoom]),
                          (2, [100. + 800. * zoom, 60., 800. * zoom, 600. * zoom])];
-            let strips = panes.map(|(_, [x, y, w, h])| [x + 10., 40. + y + h - 18., w - 20., 18.]);
+            let strips = panes.map(|(id, [x, y, w, h])| (Some(id), [x + 10., 40. + y + h - 18., w - 20., 18.]));
             let regions = chrome_regions(&panes, None, &strips, [0., 40.], 1.);
             for (index, (owner, _)) in panes.iter().enumerate() {
                 let title: Vec<_> = regions.iter().filter(|r| r.captures_title(*owner, false)).collect();
                 assert_eq!(title, [&regions[index]]);
-                let slot = chrome_group(strips[index], false, &[], world, &regions).unwrap();
+                let slot = chrome_group(strips[index].1, false, &[], world, &regions).unwrap();
                 let strip = &regions[slot];
                 assert_eq!(strip.kind, ChromeKind::Strip);
-                assert_eq!(strip.anchor, strips[index]);
+                assert_eq!(strip.anchor, regions[index].anchor);
                 let mut previous = 1.;
                 for frame in 0..=60 {
                     let progress = frame as f32 / 60.;
@@ -5099,10 +5104,10 @@ mod chrome_tests {
     }
 
     #[test]
-    fn header_and_strip_fade_and_shrink_about_their_centres() {
+    fn header_and_strip_fade_and_shrink_about_their_panes_centre() {
         let strip = [130., 120., 200., 18.];
         let pane_rect = [100., 50., 400., 300.];
-        let regions = chrome_regions(&[(1, pane_rect)], None, &[strip], [0., 40.], 1.);
+        let regions = chrome_regions(&[(1, pane_rect)], None, &[(Some(1), strip)], [0., 40.], 1.);
         let pane = regions[0];
         let strip_region = regions[1];
         // The pane (and its header) in window pixels: world origin (0, 40).
@@ -5120,10 +5125,11 @@ mod chrome_tests {
                     sw * factor,
                     sh * factor,
                 ]);
-                // The centre stays put.
-                assert!((shown[0] + shown[2] * 0.5 - centre[0]).abs() < 1e-3);
-                assert!((shown[1] + shown[3] * 0.5 - centre[1]).abs() < 1e-3);
             }
+            // The pane's centre stays put, and its strip moves with it.
+            let (shown, _) = chrome_frame(&pane, progress);
+            assert!((shown[0] + shown[2] * 0.5 - 300.).abs() < 1e-3);
+            assert!((shown[1] + shown[3] * 0.5 - 240.).abs() < 1e-3);
         }
         // A header title 10 px in from the pane corner, at 0.15: 3% closer to
         // the pane centre, the same in logical pixels at any backing scale.
@@ -5136,6 +5142,23 @@ mod chrome_tests {
         let centre = [300., 240.];
         assert!((placed[0] - (centre[0] + (title[0] - centre[0]) * 0.97)).abs() < 1e-3);
         assert!((placed[1] - (centre[1] + (title[1] - centre[1]) * 0.97)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_leaving_strip_keeps_its_place_beside_its_pane() {
+        let pane = [100., 50., 400., 300.];
+        for strip in [[503., 90., 52., 63.], [45., 90., 52., 63.], [100., 24., 52., 63.], [250., 393., 52., 63.]] {
+            let regions = chrome_regions(&[(1, pane), (2, [700., 50., 300., 300.])], None, &[(Some(1), strip)], [0., 40.], 1.);
+            let (owner, card) = (&regions[0], &regions[2]);
+            for progress in [0., 0.1, 0.2, 0.29] {
+                let (a, b) = (chrome_frame(owner, progress).0, chrome_frame(card, progress).0);
+                let factor = a[2] / owner.source[2];
+                for axis in 0..2 {
+                    let (now, before) = (b[axis] - a[axis], card.source[axis] - owner.source[axis]);
+                    assert!((now - before * factor).abs() < 1e-3, "{strip:?} at {progress}: {now} instead of {}", before * factor);
+                }
+            }
+        }
     }
 
     #[test]
@@ -5189,7 +5212,7 @@ mod chrome_tests {
     fn flat_crops_are_drawn_on_the_device_pixels_they_were_cut_from() {
         // fly_away.rs's flat-2d panes at zoom 0.75 on a 2x backing: fractional
         // origins, as chrome_regions grows them by CHROME_MARGIN.
-        let regions = chrome_regions(&[(1, [75.1, 92.35, 397.5, 219.]), (2, [645.18, 92.35, 397.5, 219.])], Some([195.9, 131.6, 924.6, 542.1]), &[[130.3, 120.7, 200.2, 18.4]], [0., 40.], 0.75);
+        let regions = chrome_regions(&[(1, [75.1, 92.35, 397.5, 219.]), (2, [645.18, 92.35, 397.5, 219.])], Some([195.9, 131.6, 924.6, 542.1]), &[(None, [130.3, 120.7, 200.2, 18.4])], [0., 40.], 0.75);
         for backing in [1., 1.5, 2.] {
             for region in &regions {
                 let texture = [(1281. * backing) as i64, (801. * backing) as i64];
@@ -5523,7 +5546,7 @@ mod chrome_tests {
     fn compensated_strip_crop_avoids_double_scaling_across_display_densities() {
         let strip = [40., 60., 288., 32.];
         let pane = [20., 80., 600., 360.];
-        let regions = chrome_regions(&[(1, pane)], None, &[strip], [0., 40.], 2.5);
+        let regions = chrome_regions(&[(1, pane)], None, &[(None, strip)], [0., 40.], 2.5);
         let strip_region = regions.iter().find(|r| r.kind == ChromeKind::Strip).expect("strip region");
         // Logical anchor stays the strip's exact rectangle (not scaled again by 2.5×).
         assert_eq!(strip_region.anchor, strip);

@@ -112,7 +112,7 @@ pub enum PaneCommand {
     List(ListPanes),
     /// List the surfaces this caller owns: its terminals and Chromium panes.
     Surfaces,
-    /// Select a pane by direction (-L/-D/-U/-R) or target (-t).
+    /// Select a pane by side (--side left, or -L/-D/-U/-R) or target (-t).
     Select(crate::navigator::SelectPane),
     /// Name this terminal pane. No title returns it to the one programs set.
     Rename(RenamePane),
@@ -262,7 +262,7 @@ pub enum NodeCommand {
 /// One command, whatever group it is typed under. `Command` parses the command
 /// line into this.
 pub enum WorkspaceCommand {
-    /// Select a Graffitty pane by direction (-L/-D/-U/-R) or target (-t).
+    /// Select a Graffitty pane by side (--side left, or -L/-D/-U/-R) or target (-t).
     SelectPane(crate::navigator::SelectPane),
     /// Launch the Graffitty GUI. Pass app options after --.
     Gui(Gui),
@@ -1225,11 +1225,14 @@ pub struct GraphSpawn {
 /// Where a new or existing pane goes, in workspace coordinates.
 #[derive(Args, Default)]
 pub struct Placement {
-    /// Put it beside another pane: left, right, above or below.
-    #[usage(long, choices("left", "right", "above", "below"))]
+    /// Put it beside a pane: left, right, above or below, then an optional
+    /// ":PANE" (tN or cN or :tab.pane), as in "right:t3". Without a pane:
+    /// beside this terminal.
+    #[usage(long, value_name = "SIDE[:PANE]")]
     side: Option<String>,
-    /// The pane a side refers to (tN or cN or :tab.pane); omitted: this terminal.
-    #[usage(long)]
+    /// Upgrade period, remove on 2027-02-01 (AGENTS.md): the pane of --side
+    /// as its own flag.
+    #[usage(long, hide)]
     of: Option<String>,
     /// Absolute position "X,Y" in workspace pixels. In a tiled tab, the whole
     /// pane must be outside Main View; it waits there as a graph node.
@@ -1244,8 +1247,21 @@ impl Placement {
         self.side.is_none() && self.of.is_none() && self.at.is_none() && self.size.is_none()
     }
     fn apply(&self, params: &mut Value) -> Result<(), String> {
-        if let Some(side) = &self.side { params["side"] = json!(side); }
-        if let Some(of) = &self.of { params["of"] = json!(of); }
+        let (side, pane) = match self.side.as_deref().map(|side| side.split_once(':').unwrap_or((side, ""))) {
+            Some((side, pane)) => (Some(side), Some(pane).filter(|pane| !pane.is_empty())),
+            None => (None, None),
+        };
+        if let Some(side) = side {
+            if !["left", "right", "above", "below"].contains(&side) {
+                return Err("--side takes left, right, above or below, then an optional :PANE".into());
+            }
+            params["side"] = json!(side);
+        }
+        match (pane, self.of.as_deref()) {
+            (Some(_), Some(_)) => return Err("--side already names the pane; drop --of".into()),
+            (Some(pane), None) | (None, Some(pane)) => params["of"] = json!(pane),
+            (None, None) => {}
+        }
         if let Some(at) = &self.at {
             let (x, y) = at.split_once(',').ok_or("--at takes X,Y")?;
             params["x"] = json!(x.trim().parse::<f64>().map_err(|_| "--at takes numbers X,Y")?);
@@ -2012,11 +2028,23 @@ mod tests {
         });
         let created = json!({"result": {"chromium": "c9"}});
         assert!(new(Placement::default()).placement_after_create().is_none(), "no placement: hidden as before");
-        let beside = new(Placement { side: Some("left".into()), of: Some("t2".into()), ..Placement::default() })
+        let beside = new(Placement { side: Some("left:t2".into()), ..Placement::default() })
             .placement_after_create().unwrap().unwrap();
         let (method, params) = place_created(&beside, &created).unwrap();
         assert_eq!(method, "pane.place");
         assert_eq!(params, json!({"target": "c9", "side": "left", "of": "t2"}));
+        let side = |side: &str, of: Option<&str>| {
+            let mut params = json!({});
+            Placement { side: Some(side.into()), of: of.map(Into::into), ..Placement::default() }
+                .apply(&mut params).map(|()| params)
+        };
+        assert_eq!(side("below", None).unwrap(), json!({"side": "below"}));
+        assert_eq!(side("right::2.1", None).unwrap(), json!({"side": "right", "of": ":2.1"}), "the pane keeps its own colons");
+        assert_eq!(side("right:work:2.1", None).unwrap(), json!({"side": "right", "of": "work:2.1"}));
+        assert!(side("diagonal:t2", None).is_err());
+        assert!(side("left:t2", Some("t3")).is_err(), "one pane, named once");
+        // Upgrade period, remove on 2027-02-01 (AGENTS.md).
+        assert_eq!(side("left", Some("t2")).unwrap(), json!({"side": "left", "of": "t2"}));
         let floating = new(Placement { at: Some("10,20".into()), size: Some("640x480".into()), ..Placement::default() })
             .placement_after_create().unwrap().unwrap();
         assert_eq!(place_created(&floating, &created).unwrap().1,

@@ -1882,6 +1882,8 @@ impl Desktop {
             }
             StatusLine=>self.toggle_status_line(cx),
             PaneStatus=>self.toggle_panel(2,cx),
+            HandGestures => self.toggle_hands(false, cx),
+            ToggleGestureActions => self.toggle_hands(true, cx),
             ResourceMonitor=>self.toggle_panel(3,cx),
             Agents=>self.toggle_panel(0,cx),
             ToggleSidePanels=>self.toggle_docks(cx),

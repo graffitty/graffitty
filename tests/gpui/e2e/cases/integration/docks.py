@@ -1,6 +1,6 @@
 """The docked panels: hide and show them, move one to another edge, take it out
 into a window of its own and put it back. One drag takes the Sessions panel out
-and back; letting go over its list folds nothing."""
+and back; letting go over its list folds nothing, nor does dragging a computer's name out."""
 COMPUTER = "server-shared://local"
 SETUP = {"client": '[effects]\nprofile = "off"\n'}
 
@@ -30,6 +30,17 @@ def sessions_out_and_back(t):
     t.wait(lambda: len(t.windows()) == 1 and t.has("dock-title-1"), "It docks again")
     t.settle()
     t.check(rows() == listed, "The session is still listed")
+    x, y, w, h = t.state()["area"]
+    for place, where in (((x + w * .5, y + h * .5), "over the terminal"), (None, "back on the name")):
+        t.move(t.button(panel(), COMPUTER))
+        name = t.at
+        t.press()
+        t.move((x + w * .5, y + h * .5), seconds=.4)
+        if place is None:
+            t.move(name, seconds=.4)
+        t.release()
+        t.settle()
+        t.check(rows() == listed, f"The computer's name dragged out and let go {where} folds nothing")
     t.click(t.button(panel(), COMPUTER))
     t.wait(lambda: not rows(), "A click on the computer's name folds it")
     t.click(t.button(panel(), COMPUTER))

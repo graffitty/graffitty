@@ -1051,6 +1051,18 @@ fn probe_disk(shared: &Shared, target: &Target, include_size: bool) -> DiskState
     DiskState { present, installed, size, checked_at: shared.now() }
 }
 
+/// GET a public HTTPS URL under this crate's download rules (`public`):
+/// no proxy, no private hosts, checked redirects and a stall limit. For the
+/// app's other verified downloads.
+pub fn public_get(url: &str) -> io::Result<Box<dyn Read + Send>> {
+    public::get(url)
+}
+
+/// Fails unless `url` is an HTTPS URL without credentials on a public host.
+pub fn check_public_url(url: &str) -> io::Result<()> {
+    public::check_url(url)
+}
+
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }

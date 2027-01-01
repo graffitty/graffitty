@@ -2249,9 +2249,7 @@ impl Desktop {
                         self.drop_motion = Some(motion);
                     }
                     let seen = self.geometry.take().map(|drag| drag.layout).unwrap_or_default();
-                    self.pending_drop = Some(PendingDrop {
-                        tab, revision, ticket: Some(ticket), seen, dropped, retries: 0, sent: Instant::now(),
-                    });
+                    self.pending_drop = Some(PendingDrop::new(tab, revision, ticket, seen, dropped));
                     self.requests.push((ticket, None));
                 }
                 Err(e) => {
@@ -2299,6 +2297,10 @@ pub(super) struct PendingDrop {
 }
 
 impl PendingDrop {
+    pub(super) fn new(tab: u64, revision: u64, ticket: u64, seen: TabLayout, dropped: TabLayout) -> Self {
+        Self { tab, revision, ticket: Some(ticket), seen, dropped, retries: 0, sent: Instant::now() }
+    }
+
     pub(super) fn waits_for(&self, ticket: u64) -> bool {
         self.ticket == Some(ticket)
     }

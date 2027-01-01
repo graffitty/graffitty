@@ -4,19 +4,23 @@ use std::{collections::HashMap, process::Command, time::Duration};
 
 #[derive(usage_rs::Args)]
 pub struct SelectPane {
-    /// Select the pane to the left.
+    /// Select the neighbor on a side: left, right, above or below, then an
+    /// optional ":PANE" to start from (tN or cN or :tab.pane), as in "left:t3".
+    #[usage(long, value_name = "SIDE[:PANE]")]
+    pub side: Option<String>,
+    /// Short for --side left.
     #[usage(short = 'L')]
     pub left: bool,
-    /// Select the pane below.
+    /// Short for --side below.
     #[usage(short = 'D')]
     pub down: bool,
-    /// Select the pane above.
+    /// Short for --side above.
     #[usage(short = 'U')]
     pub up: bool,
-    /// Select the pane to the right.
+    /// Short for --side right.
     #[usage(short = 'R')]
     pub right: bool,
-    /// Select a pane (tN or cN or :tab.pane); with a direction, use it as the starting pane.
+    /// Select a pane (tN or cN or :tab.pane); with a side, use it as the starting pane.
     #[usage(short = 't', long)]
     pub target: Option<String>,
     /// Originating tmux client's terminal; supplied by the tmux key binding.
@@ -26,14 +30,26 @@ pub struct SelectPane {
 
 impl SelectPane {
     pub fn params(&self) -> Result<Value, String> {
+        const ONE_SIDE: &str = "Choose only one of --side, -L, -D, -U or -R";
         let mut params = json!({});
+        let mut start = None;
+        if let Some(side) = &self.side {
+            let (side, pane) = side.split_once(':').unwrap_or((side, ""));
+            params["direction"] = json!(match side {
+                "left" | "right" => side,
+                "above" => "up",
+                "below" => "down",
+                _ => return Err("--side takes left, right, above or below, then an optional :PANE".into()),
+            });
+            start = Some(pane).filter(|pane| !pane.is_empty());
+        }
         for (selected, direction) in [
             (self.left, "left"), (self.down, "down"),
             (self.up, "up"), (self.right, "right"),
         ] {
             if selected {
                 if params.get("direction").is_some() {
-                    return Err("Choose only one of -L, -D, -U or -R".into());
+                    return Err(ONE_SIDE.into());
                 }
                 params["direction"] = json!(direction);
             }
@@ -42,7 +58,13 @@ impl SelectPane {
             if target.is_empty() {
                 return Err("Expected a pane target after -t".into());
             }
-            params["target"] = json!(target);
+            if start.is_some() {
+                return Err("--side already names the starting pane; drop -t".into());
+            }
+            start = Some(target.as_str());
+        }
+        if let Some(start) = start {
+            params["target"] = json!(start);
         }
         if let Some(tty) = &self.client_tty {
             params["client_tty"] = json!(tty);
@@ -112,4 +134,29 @@ pub fn select_pane(options: SelectPane) -> Value {
         Duration::from_secs(2),
         Some((socket.clone(), token.clone())),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn select(side: Option<&str>, left: bool, target: Option<&str>) -> Result<Value, String> {
+        SelectPane {
+            side: side.map(Into::into), left, down: false, up: false, right: false,
+            target: target.map(Into::into), client_tty: None,
+        }.params()
+    }
+
+    #[test]
+    fn side_and_its_short_flags_make_the_same_request() {
+        assert_eq!(select(Some("left"), false, None).unwrap(), json!({"direction": "left"}));
+        assert_eq!(select(None, true, None).unwrap(), json!({"direction": "left"}));
+        assert_eq!(select(Some("above"), false, None).unwrap(), json!({"direction": "up"}));
+        assert_eq!(select(Some("below:t3"), false, None).unwrap(), json!({"direction": "down", "target": "t3"}));
+        assert_eq!(select(Some("right::2.1"), false, None).unwrap(), json!({"direction": "right", "target": ":2.1"}));
+        assert_eq!(select(Some("right"), false, Some("t3")).unwrap(), json!({"direction": "right", "target": "t3"}));
+        assert!(select(Some("up"), false, None).is_err(), "sides are named as everywhere else");
+        assert!(select(Some("left"), true, None).is_err());
+        assert!(select(Some("left:t3"), false, Some("t4")).is_err());
+    }
 }

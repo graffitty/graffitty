@@ -54,7 +54,7 @@ actions! {
     BalanceTileSizes, ResizePaneToFitMainView, ExpandPaneToMainView, FitToPane, FitToMainView, FitToAllPanes, Overview, MainViewSizeFitToThisWindow, MainViewSizeFollowServer,
     ToggleTiling, ToggleDictation, ToggleSidePanels, ToggleFiletree, ToggleFiletreeFocus,
     SendPrefix, TogglePrefix, SendLiteral, SettleEffects, ReleaseEffectHolds, SetEffectsProfile, ToggleEffect,
-    PaneStatus, ResourceMonitor, StatusLine, OpenPanel, Messages, Notifications, Info, Agents, AllSessions, Servers, RemoteAccessSettings, TabTransitionNone, TabTransitionPushPull, SessionTransitionNone, SessionTransitionFlyAwayAndIn, SessionTransitionFlyAway,
+    PaneStatus, ResourceMonitor, StatusLine, OpenPanel, Messages, Notifications, HandGestures, ToggleGestureActions, Info, Agents, AllSessions, Servers, RemoteAccessSettings, TabTransitionNone, TabTransitionPushPull, SessionTransitionNone, SessionTransitionFlyAwayAndIn, SessionTransitionFlyAway,
     Checkpoints,
     // Terminal pane actions.
     Copy, Paste, Find, QuickSelect, CopyMode, CopyLastOutput,
@@ -588,6 +588,11 @@ pub fn default_bindings(platform: Platform) -> BTreeMap<Action, Vec<Shortcut>> {
     }
     if matches!(platform, Platform::Macos | Platform::Windows | Platform::Linux) {
         table.push((ToggleDictation, vec![format!("{app}+D")]));
+    }
+    // Experimental: hand tracking runs on macOS only, and F4 stays with
+    // terminal programs elsewhere. ToggleGestureActions has no default key.
+    if platform == Platform::Macos {
+        table.push((HandGestures, vec!["F4".into()]));
     }
     if platform.is_apple() {
         table.push((CloseWindow, vec!["Cmd+Shift+W".into()]));

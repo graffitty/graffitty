@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/scene-core",
+    "crates/hand-tracking",
     "crates/world-core",
     "crates/world-installer",
     "crates/world-script",

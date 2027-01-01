@@ -5219,6 +5219,31 @@ mod tests {
         let solid = renderer.render_scene_to_image(&aligned(BorderStyle::Solid), device_size(64, 32))?;
         let unsnapped = renderer.render_scene_to_image(&aligned(BorderStyle::Unsnapped), device_size(64, 32))?;
         assert_eq!(solid.as_raw(), unsnapped.as_raw());
+
+        // Borderless unsnapped fills (e.g. zoom-aligned box lines) keep exact area
+        // and centroid at fractional offsets without snapping inner pixels to 1.0.
+        for (top, height) in [(10.25_f32, 2.5_f32), (10.5, 3.0), (10.0, 2.0), (10.6, 0.7)] {
+            let mut scene = Scene::default();
+            scene.insert_primitive(solid_quad(0., 0., 64., 32., gpui::black()));
+            let mut fill_quad = solid_quad(4., top, 24., height, gpui::white());
+            fill_quad.border_style = BorderStyle::Unsnapped;
+            scene.insert_primitive(fill_quad);
+            scene.finish();
+            let frame = renderer.render_scene_to_image(&scene, device_size(64, 32))?;
+            let (mut area, mut moment) = (0.0_f32, 0.0_f32);
+            for y in 8..16 {
+                let c = coverage(&frame, 16, y);
+                area += c;
+                moment += (y as f32 + 0.5) * c;
+            }
+            assert!((area - height).abs() <= 4. / 255., "top {top} height {height}: area {area}");
+            let centroid = moment / area;
+            let expected = top + height * 0.5;
+            assert!(
+                (centroid - expected).abs() <= 0.02,
+                "top {top} height {height}: centroid {centroid} vs {expected}"
+            );
+        }
         Ok(())
     }
 

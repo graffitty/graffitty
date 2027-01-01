@@ -18,6 +18,7 @@ Browse files beside a terminal, then open them in an attached editor or browser.
 | **U** | Go to the parent root (`u` remains undo) |
 | `-` / `_` | Send the selected path with / without Enter |
 | `cd` | Change the connected terminal's directory |
+| **Space**, `y` | Copy to the system clipboard, as `"+y` does: follow it with a motion, or select first |
 
 Unsaved filetree edits pause directory following until saved.
 

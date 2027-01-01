@@ -971,7 +971,8 @@ mod worker_failure_tests {
     #[cfg(unix)]
     #[test]
     fn local_subscription_observes_queued_events_and_socket_eof_after_rearm() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir().unwrap();
         let socket = directory.path().join("notify");
         let listener = ipc::bind(&socket).unwrap();
         let peer = ipc::Peer::new(ipc::connect(&format!("ipc://{}", socket.display())).unwrap());

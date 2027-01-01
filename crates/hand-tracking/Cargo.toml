@@ -1,0 +1,25 @@
+[package]
+name = "graffitty-hand-tracking"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+# ONNX Runtime, linked statically (its prebuilt library is fetched at build time).
+ort = { optional = true, version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-24"] }
+# Hand recordings for troubleshooting (JSON Lines) and the model's model.json.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+# The model download: public HTTPS only, then size and SHA-256.
+graffitty-world-installer = { path = "../world-installer" }
+sha2 = "0.10"
+url = "2"
+
+[features]
+default = ["inference"]
+inference = ["dep:ort"]
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+tempfile = "3"
