@@ -8,6 +8,9 @@
   <a href="https://graffitty.com">graffitty.com</a> · <a href="#install">install</a> · <a href="https://docs.graffitty.com">docs</a>
 </p>
 
+<p align="center">
+  <a href="https://apps.apple.com/app/id6846353373"><img src="https://developer.apple.com/assets/elements/badges/download-on-the-app-store.svg" alt="Download on the App Store" height="40" /></a>
+</p>
 
 Graffitty takes its name from Graph Terminal. It’s a wide terminal workspace with graph-based agent orchestration.
 
